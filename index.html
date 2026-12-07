@@ -865,7 +865,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.07.3"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.07.4"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -1445,7 +1445,8 @@
     d.appendChild(line);
     // Notes: click to edit (bold / underline / highlight bar); [] task, #project, @tag are converted on leaving.
     const notesEl = document.createElement("div"); notesEl.className = "ti-detail-notes"; notesEl.tabIndex = 0; notesEl.title = "Click to edit the notes";
-    const paintNotes = () => { notesEl.innerHTML = renderInline(task.content || "", task.id + ":") || '<span class="ti-detail-none">Click to add notes.</span>'; };
+    let addNotes = null; // "+ Notes" among the buttons below, while there are none (no empty box above the comment field)
+    const paintNotes = () => { notesEl.innerHTML = renderInline(task.content || "", task.id + ":"); notesEl.hidden = !(task.content || "").trim(); if (addNotes) addNotes.hidden = !notesEl.hidden; };
     paintNotes();
     const editNotes = () => {
       const wrap = document.createElement("div"); wrap.className = "notes-edit-wrap"; wrap.style.position = "relative";
@@ -1506,6 +1507,9 @@
     const pt = typeByName("Page"), meetings = pt ? objectsOfType(pt.id).filter(p => !p.archived && tasksLinkedIn(p.content).includes(task)) : [];
     if (meetings.length) { const m = document.createElement("span"); m.className = "ti-detail-meet"; m.innerHTML = "In " + meetings.map(p => '<span class="plink" data-link="' + escapeHtml(p.title) + '">' + escapeHtml(p.title) + "</span>").join(", "); acts.appendChild(m); }
     if (task.actionNo) { const n = document.createElement("span"); n.className = "ti-detail-meet"; n.textContent = "No. " + task.actionNo; acts.appendChild(n); }
+    addNotes = document.createElement("button"); addNotes.type = "button"; addNotes.className = "btn-inline"; addNotes.textContent = "+ Notes"; addNotes.hidden = !notesEl.hidden;
+    addNotes.onclick = () => { notesEl.hidden = false; addNotes.hidden = true; editNotes(); };
+    acts.appendChild(addNotes);
     const open = document.createElement("button"); open.type = "button"; open.className = "btn-inline"; open.textContent = "Open task"; open.onclick = () => openObject(task.id);
     acts.appendChild(open); d.appendChild(acts);
     d.addEventListener("click", e => { // links and tasks in its notes open as usual (ticks are handled where it's listed)
