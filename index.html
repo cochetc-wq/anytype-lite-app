@@ -173,6 +173,11 @@
   .sp-title { flex: 1; font-size: var(--fs-xl); font-weight: 600; line-height: 1.25; }
   .sp-meta { font-size: 12px; color: var(--text-dim); margin: 4px 0 14px; }
   .sp-sec-title { font-weight: 700; margin: 18px 0 6px; }
+  .sp-page-tasks { margin-bottom: 18px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  .sp-page-tasks .sp-group { border-radius: 8px; }
+  .sp-page-tasks .sp-sec-title { display: block; width: 100%; text-align: left; justify-content: flex-start; background: none; box-shadow: none; padding: 0; margin: 14px 0 4px; font: inherit; font-weight: 700; color: var(--text); cursor: pointer; }
+  .sp-page-tasks .sp-sec-title:hover { color: var(--accent); }
+  .sp-page-tasks .sp-done { font-weight: 400; color: var(--text-dim); font-size: var(--fs-xs); }
   .sp-notes { white-space: pre-wrap; line-height: 1.5; font-size: var(--fs-sm); margin-bottom: 8px; }
   .sp-tasks { margin: 4px 0 8px; }
   .rv-choice { display: flex; align-items: center; gap: 12px; margin: 6px 0 10px; }
@@ -467,7 +472,7 @@
   #objectView.fill-page > * { flex: none; }
   /* Page: each section is a row — title over the note (2/3), task heading over the tasks (1/3); tasks line up with the note's top. */
   #objectView.fill-page > .page-body { flex: 1 0 auto; display: flex; flex-direction: column; gap: 22px; }
-  .page-section { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); grid-template-areas: "title thead" "note tasks";
+  .page-section { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "note"; /* its tasks: in the side panel */
     column-gap: 24px; row-gap: 6px; }
   .page-section.grow { flex: 1 0 auto; grid-template-rows: auto 1fr; }
   .page-section .ps-title { grid-area: title; align-self: end; margin: 0; }
@@ -501,7 +506,7 @@
   .page-section.ps-folded > .ps-note, .page-section.ps-folded > .notes-edit-wrap, .page-section.ps-folded > .ps-tasks, .page-section.ps-folded > .ps-thead { display: none; }
   .page-section.ps-drop-before { box-shadow: 0 -3px 0 var(--accent); }
   .page-section.ps-drop-after { box-shadow: 0 3px 0 var(--accent); }
-  @media (max-width: 900px) { .page-section { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "note" "thead" "tasks"; grid-template-rows: none; } }
+  @media (max-width: 900px) { .page-section { grid-template-rows: none; } }
   .content-h { display: block; font-weight: 700; white-space: normal; text-wrap: balance; }
   .content-h1 { font-size: var(--fs-xl); margin: 18px 0 6px; }
   .content-h2 { font-size: var(--fs-lg); margin: 14px 0 5px; }
@@ -854,7 +859,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.07"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.07.2"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -1477,7 +1482,7 @@
       l.appendChild(sel); acts.appendChild(l);
     }
     // On a meeting page: move the task to another of the page's sections.
-    const pRow = chip && !rbox && chip.closest(".page-section"), pg = pRow && currentView.kind === "object" && db.objects[currentView.id];
+    const pRow = chip && !rbox && chip.closest(".page-section, .sp-group"), pg = pRow && currentView.kind === "object" && db.objects[currentView.id];
     if (pg && db.types[pg.typeId] && db.types[pg.typeId].name === "Page" && pRow.dataset.psec !== undefined) {
       const secs = splitPageSections(pg.content).sections;
       if (secs.length) {
@@ -4326,6 +4331,18 @@
     obj.content = joinPageSections(p); obj.updatedAt = new Date().toISOString(); saveNow();
     return true;
   }
+  // A meeting page's tasks by section, in page order: tasks linked in each section's text, plus those carried over from an
+  // earlier meeting's section of the same title (from sections this page no longer has: at the top). A task linked in a
+  // section's text shows there only. [{ key: "pre" | index, title: null | text, tasks }]
+  function pageTaskGroups(obj) {
+    const parsed = splitPageSections(obj.content), prevTasks = previousMeetingTasks(obj);
+    const titles = new Set(parsed.sections.map(s => s.title.trim().toLowerCase())), orphan = [];
+    prevTasks.forEach((list, k) => { if (!titles.has(k)) orphan.push(...list); });
+    const earlierFor = sec => sec.title === null ? orphan : (prevTasks.get(sec.title.trim().toLowerCase()) || []);
+    const linkedAt = new Map(); [parsed.pre].concat(parsed.sections).forEach(s => tasksLinkedIn(s.lines.join("\n")).forEach(t => { if (!linkedAt.has(t)) linkedAt.set(t, s); }));
+    const tasksOf = sec => Array.from(new Set(tasksLinkedIn(sec.lines.join("\n")).concat(earlierFor(sec).filter(t => !linkedAt.has(t) || linkedAt.get(t) === sec))));
+    return [{ key: "pre", title: null, tasks: tasksOf(parsed.pre) }].concat(parsed.sections.map((sec, i) => ({ key: String(i), title: sec.title.trim(), tasks: tasksOf(sec) })));
+  }
   // Moves a task to a section of a meeting page: the line(s) holding its [[link]] move there, with their text; a task only
   // carried over from an earlier meeting (or not on this page yet) gets a "- [[title]]" line. key: "pre" (top) or a section index.
   function movePageTask(page, task, key, done) {
@@ -4340,21 +4357,17 @@
   function buildPageBody(obj) {
     const body = document.createElement("div"); body.className = "page-body";
     if (obj.report) body.appendChild(reportBlock(obj)); // a weekly report page: its points and the three reports, above any notes
+    Promise.resolve().then(() => { const sp = sidePanelEl(); if (sp && !sp.hidden && !side.id && !side.q.trim() && currentView.kind === "object" && currentView.id === obj.id) renderSideBody(); }); // its tasks, beside
     placeReviewByProject(obj);
     const parsed = splitPageSections(obj.content);
     const rerender = () => { renderObjectView(obj.id); renderSidebar(document.getElementById("searchBox").value); };
-    const taskType = typeByName("Tasks"), tFields = taskType ? taskType.fields : [];
-    const dueF = tFields.find(f => f.name === "Due Date"), prioF = tFields.find(f => f.name === "Priority");
 
     // Earlier meetings' tasks join the section with the same title; those from sections no longer here go to the top "Notes" row.
     const prevTasks = previousMeetingTasks(obj);
     const titles = new Set(parsed.sections.map(s => s.title.trim().toLowerCase()));
     const orphanTasks = [];
     prevTasks.forEach((list, k) => { if (!titles.has(k)) orphanTasks.push(...list); });
-    const earlierFor = sec => sec.title === null ? orphanTasks : (prevTasks.get(sec.title.trim().toLowerCase()) || []);
-    // A task linked in a section's text shows there only, not also where it was carried over from (so a moved task moves).
-    const linkedAt = new Map(); [parsed.pre].concat(parsed.sections).forEach(s => tasksLinkedIn(s.lines.join("\n")).forEach(t => { if (!linkedAt.has(t)) linkedAt.set(t, s); }));
-    const tasksOf = sec => Array.from(new Set(tasksLinkedIn(sec.lines.join("\n")).concat(earlierFor(sec).filter(t => !linkedAt.has(t) || linkedAt.get(t) === sec))));
+    const groups = pageTaskGroups(obj); // the tasks themselves are listed in the side panel, by section
 
     const rows = [];
     if (!parsed.sections.length || parsed.pre.lines.some(l => l.trim()) || orphanTasks.length) rows.push({ sec: parsed.pre, key: "pre" });
@@ -4436,26 +4449,20 @@
         const toggle = () => { const f = !row.classList.contains("ps-folded"); folds.set(fkey, f); setFold(f); };
         chev.onclick = toggle; chev.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } };
         const sum = document.createElement("span"); sum.className = "ps-fold-sum";
-        const openN = tasksOf(sec).filter(t => !t.archived).length;
+        const openN = groups[key + 1].tasks.filter(t => !t.archived).length;
         sum.textContent = openN ? openN + " open task" + (openN > 1 ? "s" : "") : "";
         title.append(grip, chev, text, sum);
         setFold(folded);
         row.dataset.sec = key;
       }
 
-      const tasks = tasksOf(sec);
-      const panel = buildTaskListPanel(splitTasks(tasks, dueF, prioF), { onChange: rerender, collapseKey: "page:" + obj.id + ":" + key });
-      row.dataset.psec = key; // which section a task's editor is in ("Page section")
-      panel.querySelectorAll(".task-inline[data-task]").forEach(c => { if (c.closest(".ti-detail")) return; // drag a task onto another section to move it there
-        c.draggable = true; c.addEventListener("dragstart", e => { e.dataTransfer.setData("text/x-task", c.dataset.task); e.dataTransfer.effectAllowed = "move"; }); });
-      const thead = panel.firstElementChild; thead.classList.add("ps-thead");
-      panel.classList.add("ps-tasks");
+      row.dataset.psec = key; // which section a task's editor is in ("Page section"); the side panel jumps here
 
       const note = notesViewEl(obj, () => { const s = pageSection(obj, key).sec; return s ? s.lines.join("\n") : ""; }, // tasks stay where they were written (also listed beside)
         obj.id + ":p" + key + ":", v => switchContentToEdit(obj, v, sectionIO(obj, key)));
       note.className = "section-note ps-note";
 
-      row.append(title, thead, note, panel);
+      row.append(title, note);
       { // a task dropped on this section (from another section, or a review page's box) moves here
         row.addEventListener("dragover", e => { if (e.dataTransfer.types.includes("text/x-task")) { e.preventDefault(); row.classList.add("ps-task-drop"); } });
         row.addEventListener("dragleave", e => { if (!row.contains(e.relatedTarget)) row.classList.remove("ps-task-drop"); });
@@ -8339,8 +8346,8 @@
   // "Open here" moves the item to the main view. Nothing else is edited there (one editable copy at a time).
   const side = { id: null, q: "" };
   const sidePanelEl = () => document.getElementById("sidePanel");
-  function openSide(id) { side.id = id || null; side.q = ""; renderSide(); }
-  function closeSide() { side.id = null; side.q = ""; sidePanelEl().hidden = true; }
+  function openSide(id) { side.id = id || null; side.q = ""; renderSide(); if (!db.sidePanelOpen) { db.sidePanelOpen = true; saveDebounced(); } }
+  function closeSide() { side.id = null; side.q = ""; sidePanelEl().hidden = true; if (db.sidePanelOpen) { db.sidePanelOpen = false; saveDebounced(); } } // open or closed: kept for next time
   function toggleSide() { if (sidePanelEl().hidden) openSide(null); else closeSide(); }
   function renderSide() {
     const el = sidePanelEl(); el.hidden = false; el.innerHTML = "";
@@ -8363,7 +8370,36 @@
     if (q) return sideSearch(body, q);
     if (side.id && db.objects[side.id]) return sideObject(body, db.objects[side.id]);
     side.id = null;
+    const cur = currentView.kind === "object" && db.objects[currentView.id];
+    if (cur && db.types[cur.typeId] && db.types[cur.typeId].name === "Page") sidePageTasks(body, cur);
     sideSuggestions(body);
+  }
+  // The open meeting page's tasks, by section: click one to edit it here, drag it onto another section to move it there
+  // (its line in the notes moves), click a section's title to go to it in the page.
+  function sidePageTasks(body, page) {
+    const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
+    const refresh = () => { if (db.objects[page.id] && currentView.kind === "object" && currentView.id === page.id && !document.getElementById("objContentEdit")) renderObjectView(page.id); else renderSideBody(); };
+    const groups = pageTaskGroups(page), wrap = el("div", "sp-page-tasks");
+    wrap.appendChild(el("div", "sp-title", "Tasks on this page"));
+    if (!groups.some(g => g.tasks.length)) wrap.appendChild(el("p", "panel-empty", "None yet: type [] in the notes, or Alt+N."));
+    groups.forEach(g => {
+      if (g.key === "pre" && !g.tasks.length) return;
+      const grp = el("div", "sp-group"); grp.dataset.psec = g.key;
+      const t = el("button", "sp-sec-title", g.title || "Top of the page"); t.type = "button"; t.title = "Go to this section";
+      t.onclick = () => { const r = document.querySelector('#objectView .page-section[data-psec="' + g.key + '"]'); if (r) r.scrollIntoView({ behavior: "smooth", block: "start" }); };
+      const open = g.tasks.filter(x => !x.archived), done = g.tasks.length - open.length;
+      if (done) t.appendChild(el("span", "sp-done", " · " + done + " done"));
+      const list = el("div", "sp-tasks");
+      list.innerHTML = open.length ? open.map(taskChipHtmlBlock).join("") : '<div class="panel-empty">No open task: drag one here.</div>';
+      attachTaskListDelegation(list, refresh, true); makeUnfoldable(list, refresh);
+      list.querySelectorAll(".task-inline[data-task]").forEach(c => { if (c.closest(".ti-detail")) return;
+        c.draggable = true; c.addEventListener("dragstart", e => { e.dataTransfer.setData("text/x-task", c.dataset.task); e.dataTransfer.effectAllowed = "move"; }); });
+      grp.addEventListener("dragover", e => { if (e.dataTransfer.types.includes("text/x-task")) { e.preventDefault(); grp.classList.add("ps-task-drop"); } });
+      grp.addEventListener("dragleave", e => { if (!grp.contains(e.relatedTarget)) grp.classList.remove("ps-task-drop"); });
+      grp.addEventListener("drop", e => { const id = e.dataTransfer.getData("text/x-task"); grp.classList.remove("ps-task-drop"); if (!id || !db.objects[id]) return; e.preventDefault(); e.stopPropagation(); movePageTask(page, db.objects[id], g.key, refresh); });
+      grp.append(t, list); wrap.appendChild(grp);
+    });
+    body.appendChild(wrap);
   }
   function sideRow(o, sub) {
     const n = db.types[o.typeId] ? db.types[o.typeId].name : "";
@@ -8388,7 +8424,7 @@
   function sideSuggestions(body) {
     const cur = currentView.kind === "object" && db.objects[currentView.id];
     const intro = document.createElement("p"); intro.className = "sp-intro";
-    intro.textContent = "Search above, or Alt+click any item, to read it here beside " + (cur ? "“" + cur.title + "”" : "what's open") + ". Read-only: tasks can be ticked.";
+    intro.textContent = "Search above, or Alt+click any item, to read another one here beside " + (cur ? "“" + cur.title + "”" : "what's open") + " (read-only; its tasks can be ticked).";
     body.appendChild(intro);
     if (!cur) { sideGroup(body, "Recent pages", pagesByCreation().slice(0, 10)); return; }
     const t = db.types[cur.typeId], seen = new Set([cur.id]), take = list => list.filter(o => o && !o.archived && !seen.has(o.id) && seen.add(o.id));
@@ -8437,13 +8473,13 @@
   // Inside the panel: links and rows open in the panel; a ticked task is saved (the main view follows unless you're typing in it).
   function attachSideClicks(body) {
     body.addEventListener("change", e => {
-      const cb = e.target.closest && e.target.closest(".ti-check"); if (!cb) return;
+      const cb = e.target.closest && e.target.closest(".ti-check"); if (!cb || cb.closest(".sp-page-tasks")) return; // the open page's tasks handle themselves
       const task = db.objects[cb.dataset.task]; if (!task) return;
       setArchived(task, cb.checked); saveNow(); renderSideBody();
       if (currentView.kind === "object" && !document.getElementById("objContentEdit") && db.objects[currentView.id]) renderObjectView(currentView.id);
     });
     body.addEventListener("click", e => {
-      if (e.target.closest(".ti-hit")) return;
+      if (e.target.closest(".ti-hit") || e.target.closest(".sp-page-tasks")) return; // the open page's tasks: edited in place
       const lw = e.target.closest(".lw-toggle");
       if (lw) { const k = lw.dataset.lw; collapsedLastWeek.has(k) ? collapsedLastWeek.delete(k) : collapsedLastWeek.add(k); renderSideBody(); return; }
       const chip = e.target.closest(".task-inline"); if (chip) { openSide(chip.dataset.task); return; }
@@ -9776,6 +9812,7 @@
   load();
   updateRadarBtn(); // its count, from the loaded data
   paintHandOver(); // the warning, if this device handed its data over
+  if (db.sidePanelOpen) openSide(null); // the side panel as you left it (a meeting page's tasks are there)
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); // Safari: keep this app's data (Home Screen apps)
   writerCheck().then(st => { if (st !== "off" && currentView.kind === "object" && db.objects[currentView.id] && db.objects[currentView.id].report) renderObjectView(currentView.id); }).catch(() => {}); // shows ✦ Draft on report pages
   topicsFromDb();
