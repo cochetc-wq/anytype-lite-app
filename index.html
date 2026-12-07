@@ -854,7 +854,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.06.7"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.07"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -1475,6 +1475,19 @@
       [["", "Choose…"]].concat(rbox._topics).forEach(([v, n]) => { const o = document.createElement("option"); o.value = v; o.textContent = n; sel.appendChild(o); });
       sel.onchange = () => { if (sel.value !== "") rbox._place(task, sel.value); };
       l.appendChild(sel); acts.appendChild(l);
+    }
+    // On a meeting page: move the task to another of the page's sections.
+    const pRow = chip && !rbox && chip.closest(".page-section"), pg = pRow && currentView.kind === "object" && db.objects[currentView.id];
+    if (pg && db.types[pg.typeId] && db.types[pg.typeId].name === "Page" && pRow.dataset.psec !== undefined) {
+      const secs = splitPageSections(pg.content).sections;
+      if (secs.length) {
+        const l = document.createElement("label"); l.className = "ti-detail-sec"; l.textContent = "Page section ";
+        const sel = document.createElement("select"); sel.className = "field-input";
+        [["pre", "Top (no section)"]].concat(secs.map((x, i) => [String(i), x.title.trim()])).forEach(([v, n]) => { const o = document.createElement("option"); o.value = v; o.textContent = n; sel.appendChild(o); });
+        sel.value = pRow.dataset.psec;
+        sel.onchange = () => movePageTask(pg, task, sel.value, () => renderObjectView(pg.id));
+        l.appendChild(sel); acts.appendChild(l);
+      }
     }
     const pt = typeByName("Page"), meetings = pt ? objectsOfType(pt.id).filter(p => !p.archived && tasksLinkedIn(p.content).includes(task)) : [];
     if (meetings.length) { const m = document.createElement("span"); m.className = "ti-detail-meet"; m.innerHTML = "In " + meetings.map(p => '<span class="plink" data-link="' + escapeHtml(p.title) + '">' + escapeHtml(p.title) + "</span>").join(", "); acts.appendChild(m); }
@@ -3083,10 +3096,14 @@
   let dragFromInside = false;
   document.addEventListener("dragstart", () => { dragFromInside = true; });
   document.addEventListener("dragend", () => { dragFromInside = false; });
+  // A drag whose source was redrawn away (a task dropped into a section) never sends dragend to the page: the flag would
+  // stay on and the next Outlook drop be ignored. No pointer moves happen during a drag, so the next one ends it.
+  document.addEventListener("pointermove", () => { dragFromInside = false; }, { passive: true });
   const dropTypes = e => Array.from((e.dataTransfer && e.dataTransfer.types) || []);
   const dropIsOurs = e => {
-    if (dragFromInside) return false;
     const t = dropTypes(e), files = t.includes("Files");
+    if (files) return true; // moves inside the app never carry files: an Outlook item (.msg) or a file always counts
+    if (dragFromInside) return false;
     if (!files && !t.includes("text/plain")) return false;
     return files || !(e.target && e.target.closest && e.target.closest("input, textarea, [contenteditable='true']"));
   };
@@ -4309,6 +4326,17 @@
     obj.content = joinPageSections(p); obj.updatedAt = new Date().toISOString(); saveNow();
     return true;
   }
+  // Moves a task to a section of a meeting page: the line(s) holding its [[link]] move there, with their text; a task only
+  // carried over from an earlier meeting (or not on this page yet) gets a "- [[title]]" line. key: "pre" (top) or a section index.
+  function movePageTask(page, task, key, done) {
+    const p = splitPageSections(page.content), target = key === "pre" ? p.pre : p.sections[+key]; if (!target) return;
+    const re = new RegExp("\\[\\[" + task.title.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\]\\]", "i"), moved = [];
+    [p.pre].concat(p.sections).forEach(s => { if (s !== target) s.lines = s.lines.filter(l => { if (re.test(l)) { moved.push(l); return false; } return true; }); });
+    if (!moved.length && target.lines.some(l => re.test(l))) { if (done) done(); return; } // already there
+    while (target.lines.length && !target.lines[target.lines.length - 1].trim()) target.lines.pop();
+    target.lines.push(...(moved.length ? moved : ["- [[" + task.title + "]]"]));
+    page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow(); if (done) done();
+  }
   function buildPageBody(obj) {
     const body = document.createElement("div"); body.className = "page-body";
     if (obj.report) body.appendChild(reportBlock(obj)); // a weekly report page: its points and the three reports, above any notes
@@ -4324,6 +4352,9 @@
     const orphanTasks = [];
     prevTasks.forEach((list, k) => { if (!titles.has(k)) orphanTasks.push(...list); });
     const earlierFor = sec => sec.title === null ? orphanTasks : (prevTasks.get(sec.title.trim().toLowerCase()) || []);
+    // A task linked in a section's text shows there only, not also where it was carried over from (so a moved task moves).
+    const linkedAt = new Map(); [parsed.pre].concat(parsed.sections).forEach(s => tasksLinkedIn(s.lines.join("\n")).forEach(t => { if (!linkedAt.has(t)) linkedAt.set(t, s); }));
+    const tasksOf = sec => Array.from(new Set(tasksLinkedIn(sec.lines.join("\n")).concat(earlierFor(sec).filter(t => !linkedAt.has(t) || linkedAt.get(t) === sec))));
 
     const rows = [];
     if (!parsed.sections.length || parsed.pre.lines.some(l => l.trim()) || orphanTasks.length) rows.push({ sec: parsed.pre, key: "pre" });
@@ -4358,12 +4389,7 @@
 
     // A review page (⋯ → Review tasks tagged…): the open tasks with that tag that aren't in a topic yet, to drag onto a
     // section (or "Put in topic" in the task). Placed, a task is a [[link]] in that section, so it follows the series.
-    const place = (task, key) => {
-      const { p, sec } = pageSection(obj, key === "pre" ? "pre" : +key); if (!sec) return;
-      while (sec.lines.length && !sec.lines[sec.lines.length - 1].trim()) sec.lines.pop();
-      sec.lines.push("- [[" + task.title + "]]");
-      obj.content = joinPageSections(p); obj.updatedAt = new Date().toISOString(); saveNow(); rerender();
-    };
+    const place = (task, key) => movePageTask(obj, task, key, rerender);
     const rtag = obj.reviewTag && db.objects[obj.reviewTag];
     if (rtag) {
       const placed = new Set(meetingTasks(obj)), waiting = tasksReferencing(rtag.id).open.filter(t => !placed.has(t));
@@ -4410,15 +4436,18 @@
         const toggle = () => { const f = !row.classList.contains("ps-folded"); folds.set(fkey, f); setFold(f); };
         chev.onclick = toggle; chev.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } };
         const sum = document.createElement("span"); sum.className = "ps-fold-sum";
-        const openN = Array.from(new Set(tasksLinkedIn(sec.lines.join("\n")).concat(earlierFor(sec)))).filter(t => !t.archived).length;
+        const openN = tasksOf(sec).filter(t => !t.archived).length;
         sum.textContent = openN ? openN + " open task" + (openN > 1 ? "s" : "") : "";
         title.append(grip, chev, text, sum);
         setFold(folded);
         row.dataset.sec = key;
       }
 
-      const tasks = Array.from(new Set(tasksLinkedIn(sec.lines.join("\n")).concat(earlierFor(sec))));
+      const tasks = tasksOf(sec);
       const panel = buildTaskListPanel(splitTasks(tasks, dueF, prioF), { onChange: rerender, collapseKey: "page:" + obj.id + ":" + key });
+      row.dataset.psec = key; // which section a task's editor is in ("Page section")
+      panel.querySelectorAll(".task-inline[data-task]").forEach(c => { if (c.closest(".ti-detail")) return; // drag a task onto another section to move it there
+        c.draggable = true; c.addEventListener("dragstart", e => { e.dataTransfer.setData("text/x-task", c.dataset.task); e.dataTransfer.effectAllowed = "move"; }); });
       const thead = panel.firstElementChild; thead.classList.add("ps-thead");
       panel.classList.add("ps-tasks");
 
@@ -4427,7 +4456,7 @@
       note.className = "section-note ps-note";
 
       row.append(title, thead, note, panel);
-      if (rtag) { // a task from the review box dropped on this topic
+      { // a task dropped on this section (from another section, or a review page's box) moves here
         row.addEventListener("dragover", e => { if (e.dataTransfer.types.includes("text/x-task")) { e.preventDefault(); row.classList.add("ps-task-drop"); } });
         row.addEventListener("dragleave", e => { if (!row.contains(e.relatedTarget)) row.classList.remove("ps-task-drop"); });
         row.addEventListener("drop", e => { const id = e.dataTransfer.getData("text/x-task"); row.classList.remove("ps-task-drop"); if (!id || !db.objects[id]) return; e.preventDefault(); e.stopPropagation(); place(db.objects[id], String(key)); });
