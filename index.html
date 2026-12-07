@@ -568,6 +568,18 @@
   .ti-f.wide .rel-search, .ti-f.wide input { flex: 1 1 60px; min-width: 60px; }
   .ti-f .field-input { padding: 5px 8px; font-size: var(--fs-sm); }
   .ti-f .chips { margin-bottom: 0; }
+  .ti-mentions { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin: 0 0 8px; }
+  .ti-mention { display: block; width: 100%; text-align: left; justify-content: flex-start; background: none; box-shadow: none; padding: 2px 6px; margin: 0 -6px; border-radius: 6px; font: inherit; font-size: var(--fs-xs); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ti-mention:hover { background: var(--hover); }
+  .ti-mention-d { color: var(--text-dim); font-variant-numeric: tabular-nums; } .ti-mention-s, .ti-mention-l { color: var(--text-dim); }
+  .flash-line { animation: flash-line 2s ease-out; }
+  @keyframes flash-line { 0%, 40% { background: color-mix(in srgb, var(--accent) 25%, transparent); } 100% { background: transparent; } }
+  .ps-addsec { margin-left: 8px; font-size: var(--fs-xs); padding: 2px 8px; opacity: 0.75; }
+  .ps-addsec:hover { opacity: 1; }
+  .psec-meet { margin: 6px 0 4px; font-size: var(--fs-sm); }
+  .psec-meet summary { cursor: pointer; color: var(--text-dim); font-size: var(--fs-xs); }
+  .psec-meet-h { margin: 6px 0 2px; font-size: var(--fs-xs); } .psec-meet-d { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+  .psec-meet-t { white-space: pre-wrap; padding-left: 10px; border-left: 2px solid var(--border); color: var(--text); display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
   .ti-detail-meet { font-size: var(--fs-xs); color: var(--text-dim); }
   .ti-comment { margin-top: 8px; font-size: var(--fs-sm); }
   .rv-change { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; align-items: start; cursor: pointer; }
@@ -865,7 +877,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.07.4"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.07.5"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -1399,6 +1411,28 @@
   // there — title; then Priority, Due date, Repeat, Project, Tags & people on one line; notes — and click it again to fold
   // it (what lists it is then redrawn, if it changed). Ctrl+click selects it (to delete several); Alt+click, the side panel.
   const expandedTasks = new Set(); // this session
+  // Where a task is written in meeting pages: [{ page, section, line }], latest page first.
+  function taskMentions(task) {
+    const pt = typeByName("Page"); if (!pt) return [];
+    const re = new RegExp("\\[\\[" + task.title.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\]\\]", "i"), out = [];
+    objectsOfType(pt.id).filter(p => !p.archived && re.test(p.content || "")).sort((a, b) => pageDateKey(b).localeCompare(pageDateKey(a))).forEach(p => {
+      const ps = splitPageSections(p.content);
+      [ps.pre].concat(ps.sections).forEach(s => s.lines.forEach(l => { if (re.test(l)) {
+        const line = l.replace(re, "…").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\*\*|__|==(\{\w+\})?/g, "").replace(/^\s*[-•>]\s*/, "").trim();
+        out.push({ page: p, section: s.title ? s.title.trim() : null, line: line === "…" ? "" : line }); } }));
+    });
+    return out;
+  }
+  // Opens a page and shows the task's line there (its section unfolded, the line flashed).
+  function openAtTask(page, task, section) {
+    if (section) { const f = pageFold.get(page.id) || pageFold.set(page.id, new Map()).get(page.id); f.set(section.toLowerCase(), false); }
+    openObject(page.id);
+    requestAnimationFrame(() => {
+      const chip = [...document.querySelectorAll('#objectView .page-section .task-inline[data-task="' + task.id + '"]')][0];
+      if (!chip) return;
+      chip.scrollIntoView({ block: "center", behavior: "smooth" }); chip.classList.add("flash-line"); setTimeout(() => chip.classList.remove("flash-line"), 2200);
+    });
+  }
   // A title that wraps onto several lines but stays one line of text: no new line typed or pasted. Enter is left to the
   // field's own handler (registered after, and after any #/@ picker, which takes Enter first while its list is open).
   const FIELD_SIZING = !!(window.CSS && CSS.supports && CSS.supports("field-sizing", "content"));
@@ -1504,8 +1538,36 @@
         l.appendChild(sel); acts.appendChild(l);
       }
     }
-    const pt = typeByName("Page"), meetings = pt ? objectsOfType(pt.id).filter(p => !p.archived && tasksLinkedIn(p.content).includes(task)) : [];
-    if (meetings.length) { const m = document.createElement("span"); m.className = "ti-detail-meet"; m.innerHTML = "In " + meetings.map(p => '<span class="plink" data-link="' + escapeHtml(p.title) + '">' + escapeHtml(p.title) + "</span>").join(", "); acts.appendChild(m); }
+    const linkTo = document.createElement("button"); linkTo.type = "button"; linkTo.className = "btn-inline"; linkTo.textContent = "Link to…";
+    linkTo.title = "Link a page or another task to this one (a “Related: [[…]]” line in its notes)";
+    linkTo.onclick = () => {
+      const items = Object.values(db.objects).filter(o => o !== task && !o.archived && db.types[o.typeId] && ["Page", "Tasks"].includes(db.types[o.typeId].name))
+        .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || "")).map(o => ({ label: o.title, sub: db.types[o.typeId].name === "Page" ? "page" : "task", obj: o }));
+      pickDialog("Link “" + task.title + "” to…", "A page or task: it's added to this task's notes as “Related: [[…]]”.", items, it => {
+        const link = "[[" + it.obj.title.trim() + "]]", c = (task.content || "").replace(/\s+$/, "");
+        if (c.includes(link)) return;
+        const m = c.match(/(^|\n)Related: [^\n]*$/);
+        task.content = m ? c + ", " + link : (c ? c + "\n\n" : "") + "Related: " + link;
+        task.updatedAt = new Date().toISOString(); saveNow(); paintNotes();
+      });
+    };
+    acts.appendChild(linkTo);
+    // Mentioned in: every meeting that links it, latest first, with its line; click to open the page at that line.
+    const mentions = taskMentions(task);
+    if (mentions.length) {
+      const box = document.createElement("div"); box.className = "ti-mentions";
+      box.appendChild(Object.assign(document.createElement("div"), { className: "ti-f-label", textContent: "Mentioned in" }));
+      mentions.slice(0, 8).forEach(m => {
+        const r = document.createElement("button"); r.type = "button"; r.className = "ti-mention";
+        const when = (pageDateKey(m.page) || "").slice(0, 10);
+        r.innerHTML = '<span class="ti-mention-d">' + (when ? when.slice(8, 10) + "/" + when.slice(5, 7) : "") + '</span> <b></b><span class="ti-mention-s"></span> <span class="ti-mention-l"></span>';
+        r.querySelector("b").textContent = m.page.title; r.querySelector(".ti-mention-s").textContent = m.section ? " › " + m.section : "";
+        r.querySelector(".ti-mention-l").textContent = m.line ? "“" + (m.line.length > 90 ? m.line.slice(0, 90) + "…" : m.line) + "”" : "";
+        r.title = "Open the page at this line"; r.onclick = () => openAtTask(m.page, task, m.section);
+        box.appendChild(r);
+      });
+      d.appendChild(box);
+    }
     if (task.actionNo) { const n = document.createElement("span"); n.className = "ti-detail-meet"; n.textContent = "No. " + task.actionNo; acts.appendChild(n); }
     addNotes = document.createElement("button"); addNotes.type = "button"; addNotes.className = "btn-inline"; addNotes.textContent = "+ Notes"; addNotes.hidden = !notesEl.hidden;
     addNotes.onclick = () => { notesEl.hidden = false; addNotes.hidden = true; editNotes(); };
@@ -1704,6 +1766,24 @@
     });
     return box;
   }
+  // Under a project section: what its meetings said under the heading of the same name (latest first, 3 at most).
+  function sectionMeetings(proj, sec) {
+    const PF = pageField("Project", "relation"); if (!PF || !sec.id) return null;
+    const hits = meetingPages().filter(p => (p.fields[PF.id] || []).includes(proj.id)).sort((a, b) => pageDateKey(b).localeCompare(pageDateKey(a)))
+      .map(p => { const s = splitPageSections(p.content).sections.find(x => x.title.trim().toLowerCase() === sec.name.trim().toLowerCase()); const text = s ? hideTaskLinks(s.lines.join("\n")).trim() : ""; return text ? { p, text } : null; })
+      .filter(Boolean).slice(0, 3);
+    if (!hits.length) return null;
+    const d = document.createElement("details"); d.className = "psec-meet"; d.open = true;
+    const sum = document.createElement("summary"); sum.textContent = "From meetings"; d.appendChild(sum);
+    hits.forEach(({ p, text }, i) => {
+      const h = document.createElement("div"); h.className = "psec-meet-h";
+      const when = (pageDateKey(p) || "").slice(0, 10); h.innerHTML = '<span class="psec-meet-d">' + (when ? when.slice(8, 10) + "/" + when.slice(5, 7) : "") + '</span> <span class="plink" data-link="' + escapeHtml(p.title) + '">' + escapeHtml(p.title) + "</span>";
+      const t = document.createElement("div"); t.className = "psec-meet-t"; t.innerHTML = renderInline(text, "pm:" + p.id + ":" + sec.id + ":" + i);
+      d.append(h, t);
+    });
+    d.addEventListener("click", e => { const l = e.target.closest(".psec-meet-h .plink"); if (l) { const o = findObjectByTitle(l.getAttribute("data-link")); if (o) openObject(o.id); } });
+    return d;
+  }
   function sectionBlock(proj, sec, tasks, rerender) {
     const save = () => { proj.updatedAt = new Date().toISOString(); saveNow(); rerender(); };
     const block = document.createElement("section"); block.className = "psec"; block.dataset.sec = sec.id;
@@ -1764,6 +1844,7 @@
     list.querySelectorAll(".task-inline[data-task]").forEach(c => { if (c.closest(".ti-detail")) return;
       c.draggable = true; c.addEventListener("dragstart", e => { e.dataTransfer.setData("text/x-task", c.dataset.task); e.dataTransfer.effectAllowed = "move"; }); });
     block.appendChild(list);
+    const fromMeetings = sectionMeetings(proj, sec); if (fromMeetings) block.appendChild(fromMeetings);
     // Drop a task anywhere on the section to put it there; drop a section's handle to put that section before this one.
     const accepts = e => e.dataTransfer.types.includes("text/x-task") || (sec.id && e.dataTransfer.types.includes("text/x-section"));
     block.addEventListener("dragover", e => { if (accepts(e)) { e.preventDefault(); block.classList.add("drop-on"); } });
@@ -4344,6 +4425,18 @@
     obj.content = joinPageSections(p); obj.updatedAt = new Date().toISOString(); saveNow();
     return true;
   }
+  // ---- one set of sections per project ----
+  // A meeting page's "## Heading" named like one of its project's sections IS that section: a task written or moved under it
+  // (with that project) lands in it, and so in Todoist's. Headings the project doesn't have get "+ project section".
+  // Moving a task on the project page changes its section only: a meeting's notes stay as they were written.
+  function pageProject(page) { const PF = pageField("Project", "relation"), id = PF && (page.fields[PF.id] || [])[0]; return (id && db.objects[id]) || null; }
+  const projSectionNamed = (proj, name) => proj && name ? (proj.sections || []).find(x => x.name.trim().toLowerCase() === name.trim().toLowerCase()) || null : null;
+  function sectionFromHeading(task, page, heading) { // returns true if it set one
+    const proj = pageProject(page), F = taskFields(); if (!proj || !F || !F.proj) return false;
+    if (!((task.fields[F.proj.id] || []).includes(proj.id))) return false;
+    const sec = projSectionNamed(proj, heading); if (!sec || task.sectionId === sec.id) return false;
+    task.sectionId = sec.id; task.updatedAt = new Date().toISOString(); return true;
+  }
   // A meeting page's tasks by section, in page order: tasks linked in each section's text, plus those carried over from an
   // earlier meeting's section of the same title (from sections this page no longer has: at the top). A task linked in a
   // section's text shows there only. [{ key: "pre" | index, title: null | text, tasks }]
@@ -4365,6 +4458,7 @@
     if (!moved.length && target.lines.some(l => re.test(l))) { if (done) done(); return; } // already there
     while (target.lines.length && !target.lines[target.lines.length - 1].trim()) target.lines.pop();
     target.lines.push(...(moved.length ? moved : ["- [[" + task.title + "]]"]));
+    if (target.title) sectionFromHeading(task, page, target.title); // a heading the project has: its section too
     page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow(); if (done) done();
   }
   function buildPageBody(obj) {
@@ -4465,6 +4559,19 @@
         const openN = groups[key + 1].tasks.filter(t => !t.archived).length;
         sum.textContent = openN ? openN + " open task" + (openN > 1 ? "s" : "") : "";
         title.append(grip, chev, text, sum);
+        const pproj = pageProject(obj);
+        if (pproj && !projSectionNamed(pproj, sec.title)) { // a heading the project doesn't have: one click makes it a section
+          const addSec = document.createElement("button"); addSec.type = "button"; addSec.className = "btn-inline ps-addsec"; addSec.textContent = "+ project section";
+          addSec.title = "Make “" + sec.title.trim() + "” a section of " + pproj.title + " (and of its Todoist project): tasks under it go there";
+          addSec.onclick = e => {
+            e.stopPropagation();
+            const ns = { id: uid(), name: sec.title.trim(), notes: "", sort: "priority" }; (pproj.sections = pproj.sections || []).push(ns); pproj.updatedAt = new Date().toISOString();
+            tasksLinkedIn(pageSection(obj, key).sec.lines.join("\n")).forEach(t => sectionFromHeading(t, obj, ns.name));
+            saveNow(); rerender();
+            showUndoToast("“" + ns.name + "” is now a section of " + pproj.title, () => { pproj.sections = pproj.sections.filter(x => x !== ns); Object.values(db.objects).forEach(t => { if (t.sectionId === ns.id) delete t.sectionId; }); saveNow(); rerender(); });
+          };
+          title.appendChild(addSec);
+        }
         setFold(folded);
         row.dataset.sec = key;
       }
@@ -5802,9 +5909,13 @@
   }
   function convertInlineTriggers(obj) {
     let changed = false;
+    if (db.types[obj.typeId] && db.types[obj.typeId].name === "Page" && /(^|\n)\/[\p{L}\p{N}]/u.test(obj.content || "")) { // "/Topic" on its own line: a section
+      const c = obj.content.replace(/(^|\n)\/([\p{L}\p{N}][^\n\/]*)(?=\n|$)/gu, (m, nl, name) => nl + "## " + name.trim());
+      if (c !== obj.content) { obj.content = c; changed = true; }
+    }
     const made = []; // tasks created here, to give them their context
     const re = /(\[\[[^\]]+\]\])|(\[\]\s+(?:\[\[[^\]\n]+\]\]|[^\n\[\]])+)|(@@[^\s@#\[\]]+)|(@[^\s@#\[\]]+)|(#[^\s#\[\]]+)/g;
-    const newContent = (obj.content || "").replace(re, (match, existingLink, taskTrigger, personM, tagM, projectM) => {
+    const newContent = (obj.content || "").replace(re, (match, existingLink, taskTrigger, personM, tagM, projectM, offset, whole) => {
       if (existingLink) return existingLink;
       if (taskTrigger) {
         const rawText = taskTrigger.replace(/^\[\]\s+/, "");
@@ -5835,6 +5946,10 @@
           const newId = uid();
           target = { id: newId, typeId: taskTypeId, title: sec.title || parsed.title, fields, content: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
           if (sec.sectionId) target.sectionId = sec.sectionId;
+          else if (db.types[obj.typeId] && db.types[obj.typeId].name === "Page") { // written under "## Heading": the project's section of that name
+            const hm = whole.slice(0, offset).match(/(?:^|\n)##\s+([^\n]*)(?![\s\S]*\n##\s)/);
+            if (hm) sectionFromHeading(target, obj, hm[1]);
+          }
           db.objects[newId] = target; made.push(target);
         }
         changed = true;
@@ -5928,7 +6043,7 @@
         ta.focus(); ta.setSelectionRange(caret, caret);
       }
     });
-    attachSlashCommand(ta, wrap);
+    attachSlashCommand(ta, wrap, db.types[obj.typeId] && db.types[obj.typeId].name === "Page" ? { sections: () => ((pageProject(obj) || {}).sections || []).map(x => x.name) } : null);
   }
 
   // "/" at the start of a line opens a small heading menu (Capacities/Notion convention). Typing after
@@ -5942,7 +6057,7 @@
     { key: "quote", label: "Quote", prefix: "> ", swatch: "\u201d" },
     { key: "divider", label: "Divider", prefix: "---\n", swatch: "—" }
   ];
-  function attachSlashCommand(ta, container) {
+  function attachSlashCommand(ta, container, opts) { // opts.sections(): names offered first ("/" makes sections, as for tasks)
     let pop = null, rows = [], active = 0, ctx = null;
 
     function close() { if (pop) { pop.remove(); pop = null; } ctx = null; rows = []; }
@@ -5950,9 +6065,9 @@
     function getCtx() {
       if (ta.selectionStart !== ta.selectionEnd) return null;
       const pos = ta.selectionStart;
-      const m = ta.value.slice(0, pos).match(/(^|\n)\/([a-zA-Z0-9 ]*)$/);
+      const m = ta.value.slice(0, pos).match(/(^|\n)\/([\p{L}\p{N} '&-]*)$/u);
       if (!m) return null;
-      return { query: m[2].trim().toLowerCase(), start: pos - 1 - m[2].length, end: pos };
+      return { query: m[2].trim().toLowerCase(), raw: m[2].trim(), start: pos - 1 - m[2].length, end: pos };
     }
 
     function pick(opt) {
@@ -5972,11 +6087,13 @@
     function render() {
       ctx = getCtx();
       if (!ctx) { close(); return; }
-      const q = ctx.query;
-      rows = SLASH_OPTIONS.filter(o => !q || o.label.toLowerCase().includes(q));
+      const q = ctx.query, names = opts && opts.sections ? opts.sections() : null;
+      rows = (names ? names.filter(n => !q || n.toLowerCase().includes(q)).map(n => ({ label: "Section: " + n, prefix: "## " + n, swatch: "§" })) : [])
+        .concat(names && ctx.raw && !names.some(n => n.toLowerCase() === q) ? [{ label: "New section “" + ctx.raw + "”", prefix: "## " + ctx.raw, swatch: "§" }] : [])
+        .concat(SLASH_OPTIONS.filter(o => !q || o.label.toLowerCase().includes(q)));
       if (!pop) { pop = document.createElement("div"); pop.className = "rel-suggest slash-pop"; container.appendChild(pop); }
       pop.innerHTML = "";
-      const head = document.createElement("div"); head.className = "mp-head"; head.textContent = "Headings"; pop.appendChild(head);
+      const head = document.createElement("div"); head.className = "mp-head"; head.textContent = names ? "Sections and headings" : "Headings"; pop.appendChild(head);
       if (!rows.length) {
         const e = document.createElement("div"); e.className = "mp-empty"; e.textContent = "No match."; pop.appendChild(e);
       }
