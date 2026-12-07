@@ -556,12 +556,18 @@
   .ti-edit-title:focus { outline: none; border-color: var(--accent); background: var(--bg); }
   .ti-edit-title.bad { border-color: var(--danger); }
   .ti-edit-line { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-start; margin-bottom: 10px; }
-  .ti-f { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-  .ti-f-label { font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); }
-  .ti-f.prio { width: 92px; } .ti-f.due { width: 150px; } .ti-f.rep { width: 150px; }
-  .ti-f.wide { flex: 1 1 200px; }
+  /* one row: each label beside its field (wraps only where the space ends, e.g. in the side panel) */
+  .ti-f { display: flex; flex-direction: row; align-items: center; gap: 6px; min-width: 0; }
+  .ti-f-label { font-size: var(--fs-xs); color: var(--text-dim); white-space: nowrap; }
+  .ti-f.prio select { width: 60px; } .ti-f.due input { width: 128px; } .ti-f.repeat { width: 150px; } .ti-f.repeat input { width: 100%; }
+  .ti-f.wide { flex: 1 1 0; min-width: 170px; } /* Project and Tags share what's left */
+  .ti-f.wide > :last-child { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .ti-f.wide > :last-child > * { margin: 0; }
+  .ti-f.wide > :last-child > div { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; } /* chosen chips, then the search box, on one line */
+  .ti-f.wide .chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+  .ti-f.wide .rel-search, .ti-f.wide input { flex: 1 1 60px; min-width: 60px; }
   .ti-f .field-input { padding: 5px 8px; font-size: var(--fs-sm); }
-  .ti-f .chips { margin-bottom: 3px; }
+  .ti-f .chips { margin-bottom: 0; }
   .ti-detail-meet { font-size: var(--fs-xs); color: var(--text-dim); }
   .ti-comment { margin-top: 8px; font-size: var(--fs-sm); }
   .rv-change { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; align-items: start; cursor: pointer; }
@@ -859,7 +865,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.07.2"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.07.3"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -1427,11 +1433,14 @@
     d.appendChild(title);
     // Priority, Due date, Repeat, Project, Tags & people: one line (it wraps only when the window is narrow).
     const line = document.createElement("div"); line.className = "ti-edit-line";
-    [["Priority", F("Priority"), "prio"], ["Due date", F("Due Date"), "due"], ["Repeat", F("Repeat"), "rep"], ["Project", F("Project"), "wide"], ["Tags & people", t.fields.find(x => x.kind === "tags"), "wide"]].forEach(([label, f, cls]) => {
+    [["Priority", F("Priority"), "prio"], ["Due", F("Due Date"), "due"], [null, F("Repeat"), "repeat"], ["Project", F("Project"), "wide"], ["Tags", t.fields.find(x => x.kind === "tags"), "wide"]].forEach(([label, f, cls]) => {
       if (!f) return;
-      const box = document.createElement("div"); box.className = "ti-f " + cls;
-      const l = document.createElement("span"); l.className = "ti-f-label"; l.textContent = label;
-      box.append(l, buildFieldInput(task, f)); line.appendChild(box);
+      const box = document.createElement("div"), input = buildFieldInput(task, f); box.className = "ti-f " + cls;
+      if (label) { const l = document.createElement("span"); l.className = "ti-f-label"; l.textContent = label; box.appendChild(l); }
+      const search = cls === "wide" && input.querySelector && input.querySelector(".rel-search input");
+      if (search) search.placeholder = label === "Project" ? "+ project" : "@tag, @@person"; // short: the chips and the box share the line
+      else { const i = input.querySelector ? input.querySelector("input") || input : input; if (i && i.tagName === "INPUT") { i.placeholder = "Repeat (e.g. every week)"; i.setAttribute("aria-label", "Repeat"); } }
+      box.appendChild(input); line.appendChild(box);
     });
     d.appendChild(line);
     // Notes: click to edit (bold / underline / highlight bar); [] task, #project, @tag are converted on leaving.
@@ -5705,6 +5714,18 @@
     return dt.getMonth() === m - 1 && dt.getDate() === d ? fmtDate(dt) : null;
   }
 
+  // "/Name" in a new task's title puts it in that section of its project (Todoist's syntax). A start of the name is
+  // enough; "-" or "_" stand for spaces ("/next-actions"). Returns the title without it, and the section's id.
+  function takeSection(title, projId) {
+    const pr = projId && db.objects[projId], secs = (pr && pr.sections) || [];
+    let sectionId = null;
+    const out = title.replace(/(^|\s)\/([\p{L}\p{N}][\p{L}\p{N}_-]*)/gu, (m, sp, w) => {
+      if (sectionId) return m;
+      const n = w.replace(/[-_]/g, " ").toLowerCase(), sec = secs.find(x => x.name.trim().toLowerCase() === n) || secs.find(x => x.name.trim().toLowerCase().startsWith(n));
+      if (!sec) return m; sectionId = sec.id; return sp;
+    });
+    return { title: out.replace(/\s{2,}/g, " ").trim(), sectionId };
+  }
   function parseTaskQuickAdd(raw) {
     let text = raw;
     let priority = null, dueDate = null;
@@ -5806,8 +5827,10 @@
             }
             if (inheritedIds.length) fields[projF.id] = inheritedIds;
           }
+          const sec = takeSection(parsed.title, projF && fields[projF.id] ? fields[projF.id][0] : null); // "/Section"
           const newId = uid();
-          target = { id: newId, typeId: taskTypeId, title: parsed.title, fields, content: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+          target = { id: newId, typeId: taskTypeId, title: sec.title || parsed.title, fields, content: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+          if (sec.sectionId) target.sectionId = sec.sectionId;
           db.objects[newId] = target; made.push(target);
         }
         changed = true;
@@ -6191,7 +6214,8 @@
   const MENTION = {
     "#":  { typeName: "Projects", color: COLORS[2], header: "Projects", rel: "Project" },
     "@":  { typeName: "Tags",     color: COLORS[7], header: "Tags",     rel: "Tags" },
-    "@@": { typeName: "Persons",  color: COLORS[0], header: "Persons",  rel: "Tags" }
+    "@@": { typeName: "Persons",  color: COLORS[0], header: "Persons",  rel: "Tags" },
+    "/":  { typeName: null,       color: COLORS[4], header: "Sections", rel: null } // a project's sections (cfg.sections)
   };
 
   function caretOffset(ta) {
@@ -6217,7 +6241,7 @@
     function getCtx() {
       if (el.selectionStart == null || el.selectionStart !== el.selectionEnd) return null;
       const pos = el.selectionStart;
-      const m = el.value.slice(0, pos).match(/(^|[\s(])(#|@@|@)([^\s#@\[\]]*)$/);
+      const m = el.value.slice(0, pos).match(/(^|[\s(])(#|@@|@|\/)([^\s#@\[\]\/]*)$/);
       if (!m || !cfg.allowed().includes(m[2])) return null;
       return { trigger: m[2], query: m[3], start: pos - m[2].length - m[3].length, end: pos };
     }
@@ -6225,7 +6249,7 @@
     function pick(row) {
       if (!row || !ctx) return;
       const def = MENTION[ctx.trigger], c = ctx;
-      const target = row.kind === "create" ? resolveEntity(def.typeName, row.name, def.color) : row.obj;
+      const target = row.kind === "create" && def.typeName ? resolveEntity(def.typeName, row.name, def.color) : row.obj;
       close();
       cfg.onPick(c.trigger, target, c, def);
     }
@@ -6239,13 +6263,13 @@
     function render() {
       ctx = getCtx();
       if (!ctx) { close(); return; }
-      const def = MENTION[ctx.trigger], t = typeByName(def.typeName);
-      const q = ctx.query.toLowerCase();
-      const pool = t ? objectsOfType(t.id).filter(o => !o.archived) : [];
+      const def = MENTION[ctx.trigger], t = def.typeName && typeByName(def.typeName);
+      const q = ctx.query.toLowerCase().replace(/[-_]/g, " ");
+      const pool = ctx.trigger === "/" ? ((cfg.sections && cfg.sections()) || []).map(x => ({ id: x.id, title: x.name, section: true })) : t ? objectsOfType(t.id).filter(o => !o.archived) : [];
       const list = pool.filter(o => o.title.toLowerCase().includes(q))
         .sort((a, b) => (a.title.toLowerCase().startsWith(q) ? 0 : 1) - (b.title.toLowerCase().startsWith(q) ? 0 : 1) || a.title.localeCompare(b.title)).slice(0, 8);
       rows = list.map(o => ({ kind: "item", obj: o }));
-      if (q && !pool.some(o => o.title.toLowerCase() === q)) rows.push({ kind: "create", name: ctx.query });
+      if (q && def.typeName && !pool.some(o => o.title.toLowerCase() === q)) rows.push({ kind: "create", name: ctx.query });
 
       if (!pop) { pop = document.createElement("div"); pop.className = "rel-suggest mention-pop"; cfg.container.appendChild(pop); }
       pop.innerHTML = "";
@@ -6263,7 +6287,7 @@
       });
       if (!rows.length) {
         const e = document.createElement("div"); e.className = "mp-empty";
-        e.textContent = "None yet. Keep typing a name to create one.";
+        e.textContent = ctx.trigger === "/" ? "No section to choose: pick a project that has sections." : "None yet. Keep typing a name to create one.";
         pop.appendChild(e);
       }
       // position: at the caret in a textarea, under the field for a single-line input
@@ -7040,7 +7064,7 @@
     const inp = document.createElement("input"); inp.className = "modal-title-input"; inp.type = "text";
     inp.style.cssText = "width:100%;margin:0;";
     const hints = (hasProject ? ["# project"] : []).concat(tagsField ? ["@ tag", "@@ person"] : []);
-    if (type.name === "Tasks") hints.push("p1-4", "auj/dem/sem/mois");
+    if (type.name === "Tasks") hints.push(...(hasProject ? ["/ section"] : []), "p1-4", "auj/dem/sem/mois");
     inp.placeholder = hints.length ? "Title  (" + hints.join(" · ") + ")" : "Title";
     inpWrap.appendChild(inp);
     box.appendChild(inpWrap);
@@ -7049,8 +7073,16 @@
     const pendingTags = ((extra && extra.tagIds) || []).filter(id => db.objects[id]); // e.g. the person whose page "+ Task" was clicked on
     const chipRow = document.createElement("div"); chipRow.className = "chips"; chipRow.style.cssText = "margin:-4px 8px 12px;";
     box.appendChild(chipRow);
+    let pendingSection = null; // "/" picked a section of the chosen project
     function renderPending() {
       chipRow.innerHTML = "";
+      const ps = pendingSection && projSel && db.objects[projSel.value] && (db.objects[projSel.value].sections || []).find(x => x.id === pendingSection);
+      if (ps) {
+        const chip = document.createElement("span"); chip.className = "chip";
+        chip.innerHTML = escapeHtml("/ " + ps.name) + ' <span class="x">' + ico("x") + "</span>";
+        chip.querySelector(".x").onclick = () => { pendingSection = null; renderPending(); };
+        chipRow.appendChild(chip);
+      } else pendingSection = null;
       pendingTags.forEach(id => {
         const o = db.objects[id]; if (!o) return;
         const chip = document.createElement("span"); chip.className = "chip";
@@ -7125,18 +7157,21 @@
     }
 
     // registered before the keydown handler below, so an open dropdown gets Enter / Escape first
+    if (projSel) projSel.addEventListener("change", () => renderPending()); // a section of another project doesn't follow
     if (hasProject || tagsField) {
       attachMentionPicker(inp, {
         container: inpWrap,
-        allowed: () => (hasProject ? ["#"] : []).concat(tagsField ? ["@", "@@"] : []),
+        allowed: () => (hasProject ? ["#"] : []).concat(tagsField ? ["@", "@@"] : [], hasProject && type.name === "Tasks" ? ["/"] : []),
+        sections: () => { const pr = projSel && db.objects[projSel.value]; return (pr && pr.sections) || []; },
         onPick(trigger, target, c) {
           const v = inp.value;
           inp.value = (v.slice(0, c.start) + v.slice(c.end)).replace(/\s+/g, " ").replace(/^\s/, "");
-          if (trigger === "#") {
+          if (trigger === "/") { pendingSection = target.id; renderPending(); }
+          else if (trigger === "#") {
             if (![...projSel.options].some(o => o.value === target.id)) {
               const o = document.createElement("option"); o.value = target.id; o.textContent = target.title; projSel.appendChild(o);
             }
-            projSel.value = target.id;
+            projSel.value = target.id; renderPending();
           } else if (!pendingTags.includes(target.id)) { pendingTags.push(target.id); renderPending(); }
           inp.focus(); inp.setSelectionRange(Math.min(c.start, inp.value.length), Math.min(c.start, inp.value.length));
         }
@@ -7172,6 +7207,14 @@
       const id = uid();
       db.objects[id] = { id, typeId: type.id, title, fields, content: notesInp ? notesInp.value.trim() : "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
       if (extra && extra.sectionId) db.objects[id].sectionId = extra.sectionId; // "+ Task" inside a project's section
+      if (type.name === "Tasks" && projField && fields[projField.id]) { // "/" picked, or "/Name" typed: a section of its project
+        const pr = db.objects[fields[projField.id][0]], ok = sid => sid && pr && (pr.sections || []).some(x => x.id === sid);
+        const typed = takeSection(db.objects[id].title, pr && pr.id);
+        if (typed.sectionId) db.objects[id].title = typed.title || db.objects[id].title;
+        const sid = ok(pendingSection) ? pendingSection : typed.sectionId;
+        if (sid) db.objects[id].sectionId = sid;
+        title = db.objects[id].title; // the messages below show it without "/Name"
+      }
       saveNow(); renderSidebar(""); closeModal();
       const stayHere = stay && currentView.kind === "object" && currentView.id === ((extra && extra.stayOn) || presetProjectId);
       if (!stayHere && ((extra && extra.quick) || type.name === "Tasks")) {
