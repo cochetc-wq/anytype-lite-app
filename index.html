@@ -570,12 +570,6 @@
   .ti-f.wide .rel-search, .ti-f.wide input { flex: 1 1 60px; min-width: 60px; }
   .ti-f .field-input { padding: 5px 8px; font-size: var(--fs-sm); }
   .ti-f .chips { margin-bottom: 0; }
-  .ti-mentions { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin: 0 0 8px; }
-  .ti-mention { display: block; width: 100%; text-align: left; justify-content: flex-start; background: none; box-shadow: none; padding: 2px 6px; margin: 0 -6px; border-radius: 6px; font: inherit; font-size: var(--fs-xs); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ti-mention:hover { background: var(--hover); }
-  .ti-mention-d { color: var(--text-dim); font-variant-numeric: tabular-nums; } .ti-mention-s, .ti-mention-l { color: var(--text-dim); }
-  .flash-line { animation: flash-line 2s ease-out; }
-  @keyframes flash-line { 0%, 40% { background: color-mix(in srgb, var(--accent) 25%, transparent); } 100% { background: transparent; } }
   .ps-addsec { margin-left: 8px; font-size: var(--fs-xs); padding: 2px 8px; opacity: 0.75; }
   .ps-addsec:hover { opacity: 1; }
   .psec-meet { margin: 6px 0 4px; font-size: var(--fs-sm); }
@@ -879,7 +873,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.08.7"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.08.8"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -1413,28 +1407,6 @@
   // there — title; then Priority, Due date, Repeat, Project, Tags & people on one line; notes — and click it again to fold
   // it (what lists it is then redrawn, if it changed). Ctrl+click selects it (to delete several); Alt+click, the side panel.
   const expandedTasks = new Set(); // this session
-  // Where a task is written in meeting pages: [{ page, section, line }], latest page first.
-  function taskMentions(task) {
-    const pt = typeByName("Page"); if (!pt) return [];
-    const re = new RegExp("\\[\\[" + task.title.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\]\\]", "i"), out = [];
-    objectsOfType(pt.id).filter(p => !p.archived && re.test(p.content || "")).sort((a, b) => pageDateKey(b).localeCompare(pageDateKey(a))).forEach(p => {
-      const ps = splitPageSections(p.content);
-      [ps.pre].concat(ps.sections).forEach(s => s.lines.forEach(l => { if (re.test(l)) {
-        const line = l.replace(re, "…").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\*\*|__|==(\{\w+\})?/g, "").replace(/^\s*[-•>]\s*/, "").trim();
-        out.push({ page: p, section: s.title ? s.title.trim() : null, line: line === "…" ? "" : line }); } }));
-    });
-    return out;
-  }
-  // Opens a page and shows the task's line there (its section unfolded, the line flashed).
-  function openAtTask(page, task, section) {
-    if (section) { const f = pageFold.get(page.id) || pageFold.set(page.id, new Map()).get(page.id); f.set(section.toLowerCase(), false); }
-    openObject(page.id);
-    requestAnimationFrame(() => {
-      const chip = [...document.querySelectorAll('#objectView .page-section .task-inline[data-task="' + task.id + '"]')][0];
-      if (!chip) return;
-      chip.scrollIntoView({ block: "center", behavior: "smooth" }); chip.classList.add("flash-line"); setTimeout(() => chip.classList.remove("flash-line"), 2200);
-    });
-  }
   // A title that wraps onto several lines but stays one line of text: no new line typed or pasted. Enter is left to the
   // field's own handler (registered after, and after any #/@ picker, which takes Enter first while its list is open).
   const FIELD_SIZING = !!(window.CSS && CSS.supports && CSS.supports("field-sizing", "content"));
@@ -1555,22 +1527,6 @@
       });
     };
     acts.appendChild(linkTo);
-    // Mentioned in: every meeting that links it, latest first, with its line; click to open the page at that line.
-    const mentions = taskMentions(task);
-    if (mentions.length) {
-      const box = document.createElement("div"); box.className = "ti-mentions";
-      box.appendChild(Object.assign(document.createElement("div"), { className: "ti-f-label", textContent: "Mentioned in" }));
-      mentions.slice(0, 8).forEach(m => {
-        const r = document.createElement("button"); r.type = "button"; r.className = "ti-mention";
-        const when = (pageDateKey(m.page) || "").slice(0, 10);
-        r.innerHTML = '<span class="ti-mention-d">' + (when ? when.slice(8, 10) + "/" + when.slice(5, 7) : "") + '</span> <b></b><span class="ti-mention-s"></span> <span class="ti-mention-l"></span>';
-        r.querySelector("b").textContent = m.page.title; r.querySelector(".ti-mention-s").textContent = m.section ? " › " + m.section : "";
-        r.querySelector(".ti-mention-l").textContent = m.line ? "“" + (m.line.length > 90 ? m.line.slice(0, 90) + "…" : m.line) + "”" : "";
-        r.title = "Open the page at this line"; r.onclick = () => openAtTask(m.page, task, m.section);
-        box.appendChild(r);
-      });
-      d.appendChild(box);
-    }
     if (task.actionNo) { const n = document.createElement("span"); n.className = "ti-detail-meet"; n.textContent = "No. " + task.actionNo; acts.appendChild(n); }
     addNotes = document.createElement("button"); addNotes.type = "button"; addNotes.className = "btn-inline"; addNotes.textContent = "+ Notes"; addNotes.hidden = !notesEl.hidden;
     addNotes.onclick = () => { notesEl.hidden = false; addNotes.hidden = true; editNotes(); };
