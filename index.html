@@ -879,7 +879,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.08.6"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.08.7"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -2750,7 +2750,9 @@
       const title = rawTitle && nm(rawTitle), written = new Set(tasksLinkedIn(sec.lines.join("\n")));
       const tasks = Array.from(new Set(tasksLinkedIn(sec.lines.join("\n")).concat(earlier)))
         .filter(t => !seen.has(t.id) && (!t.archived || (opts.closed && (t.doneAt || "") >= since)));
-      const nums = sortForActions(tasks).map(t => { seen.add(t.id); rows.push({ task: t, section: rawTitle ? title : "General", n: rows.length + 1, comment: sessionComments(t) }); numOf.set(t.id, rows.length); return rows.length; });
+      // Numbered in the order written (so the text reads 1, 2, 3…); actions carried over from earlier meetings come after, soonest due first.
+      const ordered = tasks.filter(t => written.has(t)).sort((x, y) => [...written].indexOf(x) - [...written].indexOf(y)).concat(sortForActions(tasks.filter(t => !written.has(t))));
+      const nums = ordered.map(t => { seen.add(t.id); rows.push({ task: t, section: rawTitle ? title : "General", n: rows.length + 1, comment: sessionComments(t) }); numOf.set(t.id, rows.length); return rows.length; });
       const notes = notesToMail(keepLines(inlineActions(sec.lines.join("\n")).split("\n")).map(nm)); // actions in place; initials → full names
       const also = tasks.filter(t => !written.has(t)).map(t => numOf.get(t.id)).sort((a, b) => a - b); // carried over: not in this meeting's text
       if (!notes.html && !nums.length) return;
