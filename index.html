@@ -526,6 +526,10 @@
   #objContentEdit { display: block; width: 100%; min-height: 120px; border: 0; border-radius: 12px; padding: 12px 14px; font-size: var(--fs-base); line-height: 1.6; resize: none; overflow: hidden;
     background: var(--bg-card); box-shadow: var(--shadow-border);
     transition-property: box-shadow; transition-duration: 150ms; transition-timing-function: ease-out; }
+  .notes-edit-wrap.has-gutter > textarea { padding-right: 176px !important; } /* room for the tasks' details */
+  .ta-gutter { position: absolute; top: 0; right: 12px; width: 158px; pointer-events: none; }
+  .ta-gutter-l { position: absolute; right: 0; max-width: 158px; font-size: var(--fs-xs); color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ta-mirror { position: absolute; left: 0; visibility: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; border: 0; }
   #objContentEdit:focus-visible { outline: none; box-shadow: var(--shadow-border), 0 0 0 3px var(--ring); }
   :root { --p1: #d1453b; --p2: #eb8909; --p3: #246fe0; --p4: #9a948a; }
   /* Formal type scale — applied to the highest-repeat text categories (sidebar, section labels,
@@ -873,7 +877,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.08.8"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.08.9"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -6029,6 +6033,39 @@
     while (i < line.length && vis < col) { const m = line.slice(i).match(/^(\[\[|\]\]|\*\*|__|==(\{\w+\})?)/); if (m) { i += m[0].length; continue; } i++; vis++; }
     return off + i;
   }
+  // While notes are edited, a task is only "[[Title]]" in the text: each line holding one shows its owner, due date and
+  // priority in a margin on the right ("@@GBR · 12/12 · P1"), level with the line. Lines are measured in a hidden copy
+  // of the box (same width, font and padding), redone as you type or when the box changes size.
+  function attachTaskGutter(ta, wrap, regrow) {
+    const gut = document.createElement("div"); gut.className = "ta-gutter";
+    const mirror = document.createElement("div"); mirror.className = "ta-mirror"; mirror.setAttribute("aria-hidden", "true");
+    wrap.append(gut, mirror);
+    const label = t => { const due = taskField(t, "Due Date") || "", p = priorityOf(t);
+      return [taskOwners(t).map(o => "@@" + o).join(" "), due ? due.slice(8, 10) + "/" + due.slice(5, 7) : "", p && p !== "P4" ? p : "", t.archived ? "✓ done" : ""].filter(Boolean).join(" · "); };
+    let raf = 0;
+    const paint = () => {
+      raf = 0; if (!ta.isConnected) return;
+      const lines = ta.value.split("\n"), hits = lines.map(l => { const ts = []; l.replace(/\[\[([^\]]+)\]\]/g, (m, n) => { const t = taskForLink(n); if (t && label(t)) ts.push(t); return m; }); return ts; });
+      const any = hits.some(h => h.length), was = wrap.classList.contains("has-gutter");
+      wrap.classList.toggle("has-gutter", any); gut.innerHTML = "";
+      if (any !== was && regrow) regrow(); // the text has less room: it may wrap onto more lines
+      if (!any) return;
+      const cs = getComputedStyle(ta);
+      ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "boxSizing"].forEach(k => { mirror.style[k] = cs[k]; });
+      mirror.style.width = ta.offsetWidth + "px"; mirror.style.top = ta.offsetTop + "px";
+      mirror.innerHTML = lines.map((l, i) => '<span data-i="' + i + '">' + escapeHtml(l || " ") + "</span>").join("\n");
+      hits.forEach((ts, i) => {
+        if (!ts.length) return;
+        const sp = mirror.querySelector('span[data-i="' + i + '"]'), d = document.createElement("div"); d.className = "ta-gutter-l";
+        d.textContent = ts.map(label).join("  |  "); d.title = ts.map(t => t.title + ": " + label(t)).join("\n");
+        d.style.top = (ta.offsetTop + sp.offsetTop) + "px"; d.style.lineHeight = cs.lineHeight; gut.appendChild(d);
+      });
+    };
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(paint); };
+    ta.addEventListener("input", schedule);
+    if (window.ResizeObserver) new ResizeObserver(schedule).observe(ta);
+    schedule();
+  }
   function switchContentToEdit(obj, view, io) {
     io = io || { get: () => obj.content || "", set: v => { obj.content = v; } };
     const wrap = document.createElement("div");
@@ -6049,6 +6086,7 @@
     if (sc) sc.scrollTop = top;
     ta.addEventListener("input", grow);
     attachHighlightBar(ta, wrap);
+    attachTaskGutter(ta, wrap, grow); // owner and date of the tasks, beside their lines
     ta.addEventListener("input", () => { io.set(ta.value); obj.updatedAt = new Date().toISOString(); saveDebounced(); });
     ta.addEventListener("blur", () => {
       if (renameEditedTaskLinks(startText, io.get())) { obj.updatedAt = new Date().toISOString(); saveNow(); }
