@@ -877,7 +877,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.07.5"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.08"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -4320,7 +4320,7 @@
       else if (where.value === "new") p.sections.push({ title: name.value.trim() || "Email (" + when + ")", lines: text.split("\n") });
       else { const sec = p.sections[+where.value]; while (sec.lines.length && !sec.lines[sec.lines.length - 1].trim()) sec.lines.pop(); sec.lines.push("", ...text.split("\n")); }
       page.content = joinPageSections(p); page.updatedAt = now;
-      made.forEach(id => { const c = taskContextFromPage(page, db.objects[id]); if (c) db.objects[id].content = c; }); // where it came from on the page
+      made.forEach(id => { db.objects[id].content = ""; }); syncTaskContext(page); // where it came from on the page: its paragraph
       saveNow(); closeModal(); if (fresh) openObject(page.id); else renderObjectView(page.id); renderSidebar(document.getElementById("searchBox").value);
       const pg = page;
       showUndoToast("Added the email" + (made.length ? " and " + made.length + " task" + (made.length > 1 ? "s" : "") : "") +
@@ -4459,7 +4459,7 @@
     while (target.lines.length && !target.lines[target.lines.length - 1].trim()) target.lines.pop();
     target.lines.push(...(moved.length ? moved : ["- [[" + task.title + "]]"]));
     if (target.title) sectionFromHeading(task, page, target.title); // a heading the project has: its section too
-    page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow(); if (done) done();
+    page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); syncTaskContext(page); saveNow(); if (done) done();
   }
   function buildPageBody(obj) {
     const body = document.createElement("div"); body.className = "page-body";
@@ -5885,28 +5885,48 @@
     return { title, priority, dueDate, tagIds: Array.from(new Set(tagIds)), projectIds: Array.from(new Set(projectIds)) };
   }
 
+  // ---- a task's context, from each meeting that mentions it ----
+  // Every open task linked in a meeting page gets, in its notes, that meeting's block: "From [[Page]] › Section (dd/mm):" and,
+  // quoted, the paragraph it sits in (the lines between blank lines or headings, 12 at most around it; links as plain text).
+  // One block per meeting, added when you leave the page's notes, so text written after the task counts. A block written
+  // today follows the page until the day ends (unless you changed it in the task); then it stays as a record.
+  // task.ctx = { pageId: { day, text } } remembers what was written and when.
+  function paragraphAround(page, task) {
+    const lines = (page.content || "").split("\n"), title = task.title.trim().toLowerCase();
+    const i = lines.findIndex(l => l.toLowerCase().includes("[[" + title + "]]")); if (i < 0) return null;
+    const stop = l => !l.trim() || /^#{2,3}\s/.test(l);
+    let a = i, b = i;
+    while (a > 0 && !stop(lines[a - 1])) a--;
+    while (b < lines.length - 1 && !stop(lines[b + 1])) b++;
+    if (b - a + 1 > 12) { a = Math.max(a, i - 6); b = Math.min(b, i + 5); } // a whole list without blank lines: around the task
+    let sec = null; for (let k = i; k >= 0; k--) { const m = lines[k].match(/^##\s+(.*)$/); if (m) { sec = m[1].trim(); break; } }
+    const plain = l => l.replace(/\[\[([^\]]+)\]\]/g, "$1");
+    const body = lines.slice(a, b + 1).map(plain).filter(l => l.replace(/^\s*[-•>]\s*/, "").trim().toLowerCase() !== title); // not a line that is just the task
+    return { sec, body };
+  }
+  function contextBlock(page, par) {
+    const d = pageDateKey(page), when = /^\d{4}-\d{2}-\d{2}/.test(d) ? " (" + d.slice(8, 10) + "/" + d.slice(5, 7) + ")" : "";
+    return "From [[" + page.title.trim() + "]]" + (par.sec ? " › " + par.sec : "") + when + (par.body.length ? ":\n" + par.body.map(l => "> " + l).join("\n") : "");
+  }
+  const contextBlockRe = page => new RegExp("(^|\\n)(From \\[\\[" + page.title.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\]\\][^\\n]*(?:\\n> [^\\n]*)*)", "i");
+  // Adds (or, the same day, refreshes) this page's block in the notes of its open tasks. Returns the tasks changed.
+  function syncTaskContext(page, backfill) {
+    const day = dateToday(), now = new Date().toISOString(), changed = [];
+    tasksLinkedIn(page.content || "").forEach(t => {
+      if (t.archived) return;
+      const par = paragraphAround(page, t); if (!par) return;
+      const block = contextBlock(page, par), c = t.content || "", m = c.match(contextBlockRe(page)), mem = (t.ctx || {})[page.id];
+      if (!m) t.content = c.replace(/\s+$/, "") + (c.trim() ? "\n\n" : "") + block;
+      else if (!backfill && mem && mem.day === day && m[2] === mem.text && m[2] !== block) t.content = c.replace(m[2], block);
+      else return;
+      (t.ctx = t.ctx || {})[page.id] = { day: backfill ? "" : day, text: block }; t.updatedAt = now; changed.push(t);
+    });
+    return changed;
+  }
   // Recognizes, anywhere in the text: [] task text -> creates/links a Task (with embedded
   // p1-p4 priority, a dd/mm date or the auj / dem / sem / mois shorthand, #project, @tag and @@person, all
   // Todoist-style); and standalone #project / @tag / @@person -> creates/links that object and
   // also adds it to the current object's own Project / Tags relation. Existing [[links]] untouched.
-  // A task made from a page's notes starts with where it came from: "From [[Page]] › Section (dd/mm):" and, quoted, the
-  // lines around it on the page — the line it sits under (if indented), up to 2 lines before it, and the indented lines
-  // under it (usually its details). A copy at that moment (it also goes to Todoist as the description); links in the copied
-  // lines become plain text, so they don't link the task to other tasks.
-  function taskContextFromPage(page, task) {
-    const lines = (page.content || "").split("\n"), i = lines.findIndex(l => l.includes("[[" + task.title + "]]"));
-    if (i < 0) return "";
-    const ind = l => l.match(/^\s*/)[0].length, blank = l => !l.trim(), head = l => /^##\s/.test(l), skip = l => /^###\s*(this|last) week\s*$/i.test(l.trim());
-    let sec = null; for (let k = i; k >= 0; k--) { const m = lines[k].match(/^##\s+(.*)$/); if (m) { sec = m[1].trim(); break; } }
-    const before = [];
-    for (let k = i - 1; k >= 0 && before.length < 2; k--) { if (head(lines[k])) break; if (!blank(lines[k]) && !skip(lines[k])) before.unshift(k); }
-    if (ind(lines[i]) > 0) for (let k = i - 1; k >= 0 && !head(lines[k]); k--) if (!blank(lines[k]) && ind(lines[k]) < ind(lines[i])) { if (!before.includes(k)) before.unshift(k); break; }
-    const after = [];
-    for (let k = i + 1; k < lines.length && after.length < 4; k++) { if (blank(lines[k]) || ind(lines[k]) <= ind(lines[i])) break; after.push(k); }
-    const d = pageDateKey(page), when = /^\d{4}-\d{2}-\d{2}/.test(d) ? " (" + d.slice(8, 10) + "/" + d.slice(5, 7) + ")" : "";
-    const quoted = before.concat(after).map(k => "> " + lines[k].replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/^\s+/, m => " ".repeat(Math.max(0, m.length - ind(lines[i])))));
-    return "From [[" + page.title.trim() + "]]" + (sec ? " › " + sec : "") + when + (quoted.length ? ":\n" + quoted.join("\n") : "");
-  }
   function convertInlineTriggers(obj) {
     let changed = false;
     if (db.types[obj.typeId] && db.types[obj.typeId].name === "Page" && /(^|\n)\/[\p{L}\p{N}]/u.test(obj.content || "")) { // "/Topic" on its own line: a section
@@ -5977,7 +5997,7 @@
       return match;
     });
     if (changed) obj.content = newContent;
-    if (made.length && db.types[obj.typeId] && db.types[obj.typeId].name === "Page") made.forEach(t => { const c = taskContextFromPage(obj, t); if (c) t.content = c; });
+    if (db.types[obj.typeId] && db.types[obj.typeId].name === "Page" && syncTaskContext(obj).length) saveDebounced(); // each task's paragraph from this meeting
     return changed;
   }
 
@@ -9976,6 +9996,16 @@
   load();
   updateRadarBtn(); // its count, from the loaded data
   paintHandOver(); // the warning, if this device handed its data over
+  // Once: existing open tasks get the paragraph of every meeting that mentions them, oldest first (only added; Undo).
+  if (!db.ctxBackfill) {
+    const before = new Map();
+    Object.values(db.objects).forEach(o => { if (kindOf(o) === "Tasks" && !o.archived) before.set(o, { content: o.content, ctx: o.ctx, updatedAt: o.updatedAt }); });
+    const touched = new Set();
+    meetingPages().sort((a, b) => pageDateKey(a).localeCompare(pageDateKey(b))).forEach(p => syncTaskContext(p, true).forEach(t => touched.add(t)));
+    db.ctxBackfill = dateToday(); saveNow();
+    if (touched.size) showUndoToast("Added each meeting's context to the notes of " + touched.size + " task" + (touched.size > 1 ? "s" : ""), () => {
+      touched.forEach(t => { const b = before.get(t); if (b) { t.content = b.content; t.ctx = b.ctx; t.updatedAt = b.updatedAt; } }); saveNow(); renderSidebar(""); });
+  }
   if (db.sidePanelOpen) openSide(null); // the side panel as you left it (a meeting page's tasks are there)
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); // Safari: keep this app's data (Home Screen apps)
   writerCheck().then(st => { if (st !== "off" && currentView.kind === "object" && db.objects[currentView.id] && db.objects[currentView.id].report) renderObjectView(currentView.id); }).catch(() => {}); // shows ✦ Draft on report pages
