@@ -879,7 +879,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.08.2"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.08.3"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -2631,22 +2631,45 @@
     const heads = ["#", "Action", "Owner", "Due date"].concat(cols.section ? ["Section"] : [], cols.project ? ["Project"] : [], cols.status ? ["Status"] : [], cols.comment ? ["Comment"] : []);
     let html = '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;' + MAIL_FONT + '"><tr>' + heads.map(h => '<th style="' + MAIL_TH + '">' + h + "</th>").join("") + "</tr>";
     const text = [];
+    const nm = cols.names ? fullNamer() : (x => x || "");
     rows.forEach((r, i) => {
-      const t = r.task, due = taskField(t, "Due Date") || "", owners = taskOwners(t).join(", "), done = !!t.archived;
+      const t = r.task, due = taskField(t, "Due Date") || "", owners = taskOwners(t).map(o => nm(o)).join(", "), done = !!t.archived, title = nm(t.title), comment = nm(r.comment);
       const late = !done && due && due < today;
       html += "<tr>" +
         '<td style="' + MAIL_TD + 'text-align:right;' + MAIL_DIM + '">' + (r.n || i + 1) + "</td>" +
-        '<td style="' + MAIL_TD + (done ? "text-decoration:line-through;" + MAIL_DIM : "") + '">' + mailEsc(t.title) + "</td>" +
+        '<td style="' + MAIL_TD + (done ? "text-decoration:line-through;" + MAIL_DIM : "") + '">' + mailEsc(title) + "</td>" +
         '<td style="' + MAIL_TD + '">' + mailEsc(owners) + "</td>" +
         '<td style="' + MAIL_TD + "white-space:nowrap;" + (late ? "color:#b3403a;font-weight:600;" : "") + '">' + mailEsc(mailDate(due)) + "</td>" +
         (cols.section ? '<td style="' + MAIL_TD + '">' + mailEsc(r.section || "") + "</td>" : "") +
         (cols.project ? '<td style="' + MAIL_TD + '">' + mailEsc(relProject(t) || "") + "</td>" : "") +
         (cols.status ? '<td style="' + MAIL_TD + '">' + (done ? "Done" : late ? "Overdue" : "Open") + "</td>" : "") +
-        (cols.comment ? '<td style="' + MAIL_TD + '">' + mailEsc(r.comment || "") + "</td>" : "") + "</tr>";
-      text.push((r.n || i + 1) + ". " + t.title + (owners ? " — " + owners : "") + (due ? " — due " + mailDate(due) : "") +
-        (cols.section && r.section ? " [" + r.section + "]" : "") + (cols.status && done ? " (done)" : late ? " (overdue)" : "") + (cols.comment && r.comment ? " — " + r.comment : ""));
+        (cols.comment ? '<td style="' + MAIL_TD + '">' + mailEsc(comment) + "</td>" : "") + "</tr>";
+      text.push((r.n || i + 1) + ". " + title + (owners ? " — " + owners : "") + (due ? " — due " + mailDate(due) : "") +
+        (cols.section && r.section ? " [" + r.section + "]" : "") + (cols.status && done ? " (done)" : late ? " (overdue)" : "") + (cols.comment && comment ? " — " + comment : ""));
     });
     return { html: html + "</table>", text: text.join("\n") };
+  }
+  // ---- full names in what you send ----
+  // People are often named by their initials here; their "Also written" can hold the full name ("Jean Dupont", "Jean D.").
+  // In exported minutes and action lists, their initials (typed, [[linked]] or @@) become that name: the first "Also
+  // written" that isn't initials. Typed initials are matched in capitals and as whole words only.
+  const isInitials = n => /^[A-Z]{2,4}$/.test((n || "").trim());
+  function personDisplayName(p) { return (p.aliases || []).find(a => !isInitials(a)) || p.title.trim(); }
+  function fullNamer() {
+    const PT = typeByName("Persons"), byInitials = new Map(), byTitle = new Map();
+    if (PT) objectsOfType(PT.id).filter(p => !p.archived).forEach(p => {
+      const d = personDisplayName(p);
+      if (d !== p.title.trim()) byTitle.set(p.title.trim().toLowerCase(), d);
+      personNames(p).filter(isInitials).forEach(n => { if (n !== d) byInitials.set(n, d); });
+    });
+    if (!byInitials.size && !byTitle.size) return s => s || "";
+    const keys = [...byInitials.keys()].sort((a, b) => b.length - a.length);
+    const re = keys.length ? new RegExp("(^|[^\\p{L}\\p{N}])(?:@@)?(" + keys.join("|") + ")(?![\\p{L}\\p{N}])", "gu") : null;
+    return s => {
+      let out = (s || "").replace(/\[\[([^\]]+)\]\]/g, (m, n) => byTitle.get(n.trim().toLowerCase()) || m);
+      if (re) out = out.replace(re, (m, pre, k) => pre + byInitials.get(k));
+      return out;
+    };
   }
   // Notes lines -> email HTML: "### x" bold line, "- x" bullets, "> x" quote, "---" rule, **bold**, [[link]] as plain text.
   function notesToMail(lines) {
@@ -2706,30 +2729,31 @@
     const sections = [];
     if (parsed.pre.lines.some(l => l.trim()) || orphan.length) sections.push({ title: null, sec: parsed.pre, earlier: orphan });
     parsed.sections.forEach(s => sections.push({ title: s.title, sec: s, earlier: prevTasks.get(s.title.trim().toLowerCase()) || [] }));
-    const rows = [], seen = new Set();
+    const rows = [], seen = new Set(), nm = opts.names ? fullNamer() : (x => x || "");
     let body = "", text = "";
-    sections.forEach(({ title, sec, earlier }) => {
-      const notes = notesToMail(keepLines(hideTaskLinks(sec.lines.join("\n")).split("\n")));
+    sections.forEach(({ title: rawTitle, sec, earlier }) => {
+      const title = rawTitle && nm(rawTitle);
+      const notes = notesToMail(keepLines(hideTaskLinks(sec.lines.join("\n")).split("\n")).map(nm)); // initials → full names
       const tasks = Array.from(new Set(tasksLinkedIn(sec.lines.join("\n")).concat(earlier)))
         .filter(t => !seen.has(t.id) && (!t.archived || (opts.closed && (t.doneAt || "") >= since)));
-      const nums = sortForActions(tasks).map(t => { seen.add(t.id); rows.push({ task: t, section: title || "General", n: rows.length + 1, comment: sessionComments(t) }); return rows.length; });
+      const nums = sortForActions(tasks).map(t => { seen.add(t.id); rows.push({ task: t, section: rawTitle ? title : "General", n: rows.length + 1, comment: sessionComments(t) }); return rows.length; });
       if (!notes.html && !nums.length) return;
       body += '<h3 style="font-size:16px;margin:18px 0 6px;padding-bottom:3px;border-bottom:1px solid #e8e3da;">' + mailEsc(title || "General") + "</h3>" + notes.html +
         (nums.length ? '<p style="margin:4px 0 0;' + MAIL_DIM + '">Actions: ' + nums.join(", ") + "</p>" : "");
       text += "\n" + (title || "General").toUpperCase() + "\n" + (notes.text ? notes.text + "\n" : "") + (nums.length ? "Actions: " + nums.join(", ") + "\n" : "");
     });
     const meta = [page.event && page.event.start ? fmtWhen(page.event.start, page.event.end) : mailDate(page.createdAt), page.event && page.event.location, relProject(page), prev ? "Previous meeting: " + prev.title : ""].filter(Boolean).join(" · ");
-    const table = rows.length ? actionsTable(rows, { section: true, status: !!opts.closed, comment: rows.some(r => r.comment) }) : null;
+    const table = rows.length ? actionsTable(rows, { section: true, status: !!opts.closed, comment: rows.some(r => r.comment), names: !!opts.names }) : null;
     const html = '<div style="' + MAIL_FONT + '"><h2 style="font-size:20px;margin:0 0 2px;">Minutes — ' + mailEsc(page.title) + "</h2>" +
       (meta ? '<p style="margin:0 0 6px;' + MAIL_DIM + '">' + mailEsc(meta) + "</p>" : "") + body +
       (table ? '<h3 style="font-size:16px;margin:22px 0 8px;padding-bottom:3px;border-bottom:1px solid #e8e3da;">Actions</h3>' + table.html : "") + "</div>";
     const txt = "MINUTES — " + page.title + (meta ? "\n" + meta : "") + "\n" + text + (table ? "\nACTIONS\n" + table.text + "\n" : "");
     return { html, text: txt };
   }
-  function actionsDoc(name, tasks, includeDone) {
+  function actionsDoc(name, tasks, includeDone, names) {
     const list = sortForActions(tasks.filter(t => includeDone || !t.archived));
     const multiProject = new Set(list.map(relProject).filter(Boolean)).size > 1;
-    const table = actionsTable(list.map(task => ({ task })), { project: multiProject, status: includeDone });
+    const table = actionsTable(list.map(task => ({ task })), { project: multiProject, status: includeDone, names });
     const meta = list.length + (list.length === 1 ? " action" : " actions") + " · " + mailDate(new Date().toISOString());
     return {
       html: '<div style="' + MAIL_FONT + '"><h2 style="font-size:20px;margin:0 0 2px;">Actions — ' + mailEsc(name) + '</h2><p style="margin:0 0 10px;' + MAIL_DIM + '">' + meta + "</p>" +
@@ -2738,12 +2762,13 @@
     };
   }
   function exportActions(name, tasks) {
-    showExportDialog({ heading: "Actions — " + name, subject: "Actions — " + name, toggles: [{ key: "done", label: "Include completed", value: false }],
-      build: o => actionsDoc(name, tasks, o.done) });
+    showExportDialog({ heading: "Actions — " + name, subject: "Actions — " + name, toggles: [{ key: "done", label: "Include completed", value: false }, { key: "names", label: "Full names (from each person's “Also written”)", value: true }],
+      build: o => actionsDoc(name, tasks, o.done, o.names) });
   }
   function exportMinutes(page) {
     showExportDialog({ heading: "Minutes — " + page.title, subject: "Minutes — " + page.title,
-      toggles: [{ key: "closed", label: "Include actions closed since the last meeting", value: true }, { key: "lastWeek", label: 'Include "Last week" notes', value: false }],
+      toggles: [{ key: "closed", label: "Include actions closed since the last meeting", value: true }, { key: "lastWeek", label: 'Include "Last week" notes', value: false },
+        { key: "names", label: "Full names (from each person's “Also written”)", value: true }],
       build: o => minutesFor(page, o) });
   }
   function exportButton(label, onClick) {
@@ -5531,9 +5556,9 @@
         x.onclick = () => { person.aliases = person.aliases.filter(q => q !== n); person.updatedAt = new Date().toISOString(); saveNow(); paint(); };
         c.appendChild(x); row.appendChild(c);
       });
-      const inp = document.createElement("input"); inp.className = "em-who-add"; inp.placeholder = (person.aliases || []).length ? "+ add" : "initials, e.g. JDU (emails find them)";
+      const inp = document.createElement("input"); inp.className = "em-who-add"; inp.placeholder = (person.aliases || []).length ? "+ add" : "initials (JDU) or full name (Jean Dupont: used in minutes)";
       inp.setAttribute("aria-label", "Add initials");
-      inp.onkeydown = e => { if (e.key !== "Enter") return; e.preventDefault(); const v = inp.value.trim().toUpperCase();
+      inp.onkeydown = e => { if (e.key !== "Enter") return; e.preventDefault(); const raw = inp.value.trim(), v = /^\p{L}{2,4}$/u.test(raw) ? raw.toUpperCase() : raw; // initials in capitals; a full name as typed
         if (v.length >= 2 && !personNames(person).some(n => n.toUpperCase() === v)) { person.aliases = (person.aliases || []).concat(v); person.updatedAt = new Date().toISOString(); saveNow(); }
         paint(); row.querySelector("input").focus(); };
       row.appendChild(inp);
