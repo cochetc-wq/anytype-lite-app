@@ -879,7 +879,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.08.5"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.08.6"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -2735,16 +2735,29 @@
     parsed.sections.forEach(s => sections.push({ title: s.title, sec: s, earlier: prevTasks.get(s.title.trim().toLowerCase()) || [] }));
     const rows = [], seen = new Set(), nm = opts.names ? fullNamer() : (x => x || "");
     let body = "", text = "";
+    // An action stays where it was written, numbered as in the table at the end: a line that is just the action reads
+    // "Action 3: title — owner, due dd/mm"; one inside a sentence reads "title (action 3)".
+    const numOf = new Map();
+    const inlineActions = text => text.split("\n").map(line => {
+      const owners = t => taskOwners(t).map(o => nm(o)).join(", "), due = t => taskField(t, "Due Date") || "";
+      const only = line.match(/^(\s*(?:[-*]\s+)?)\[\[([^\]]+)\]\]\s*$/), ot = only && taskForLink(only[2]);
+      if (ot) { const n = numOf.get(ot.id);
+        return only[1] + (n ? "**Action " + n + ":** " : "") + nm(ot.title) + (owners(ot) ? " — " + owners(ot) : "") + (due(ot) ? ", due " + mailDate(due(ot)) : "") + (ot.archived ? " (done)" : ""); }
+      return line.replace(/\[\[([^\]]+)\]\]/g, (m, name) => { const t = taskForLink(name); if (!t) return m; const n = numOf.get(t.id);
+        return "**" + nm(t.title) + "**" + (n ? " (action " + n + ")" : t.archived ? " (done)" : ""); });
+    }).join("\n");
     sections.forEach(({ title: rawTitle, sec, earlier }) => {
-      const title = rawTitle && nm(rawTitle);
-      const notes = notesToMail(keepLines(hideTaskLinks(sec.lines.join("\n")).split("\n")).map(nm)); // initials → full names
+      const title = rawTitle && nm(rawTitle), written = new Set(tasksLinkedIn(sec.lines.join("\n")));
       const tasks = Array.from(new Set(tasksLinkedIn(sec.lines.join("\n")).concat(earlier)))
         .filter(t => !seen.has(t.id) && (!t.archived || (opts.closed && (t.doneAt || "") >= since)));
-      const nums = sortForActions(tasks).map(t => { seen.add(t.id); rows.push({ task: t, section: rawTitle ? title : "General", n: rows.length + 1, comment: sessionComments(t) }); return rows.length; });
+      const nums = sortForActions(tasks).map(t => { seen.add(t.id); rows.push({ task: t, section: rawTitle ? title : "General", n: rows.length + 1, comment: sessionComments(t) }); numOf.set(t.id, rows.length); return rows.length; });
+      const notes = notesToMail(keepLines(inlineActions(sec.lines.join("\n")).split("\n")).map(nm)); // actions in place; initials → full names
+      const also = tasks.filter(t => !written.has(t)).map(t => numOf.get(t.id)).sort((a, b) => a - b); // carried over: not in this meeting's text
       if (!notes.html && !nums.length) return;
+      const alsoText = also.length ? "Also: action" + (also.length > 1 ? "s " : " ") + also.join(", ") + " (from earlier meetings)" : "";
       body += '<h3 style="font-size:16px;margin:18px 0 6px;padding-bottom:3px;border-bottom:1px solid #e8e3da;">' + mailEsc(title || "General") + "</h3>" + notes.html +
-        (nums.length ? '<p style="margin:4px 0 0;' + MAIL_DIM + '">Actions: ' + nums.join(", ") + "</p>" : "");
-      text += "\n" + (title || "General").toUpperCase() + "\n" + (notes.text ? notes.text + "\n" : "") + (nums.length ? "Actions: " + nums.join(", ") + "\n" : "");
+        (alsoText ? '<p style="margin:4px 0 0;' + MAIL_DIM + '">' + mailEsc(alsoText) + "</p>" : "");
+      text += "\n" + (title || "General").toUpperCase() + "\n" + (notes.text ? notes.text + "\n" : "") + (alsoText ? alsoText + "\n" : "");
     });
     const meta = [page.event && page.event.start ? fmtWhen(page.event.start, page.event.end) : mailDate(page.createdAt), page.event && page.event.location, relProject(page), prev ? "Previous meeting: " + prev.title : ""].filter(Boolean).join(" · ");
     const table = rows.length ? actionsTable(rows, { section: true, status: !!opts.closed, comment: rows.some(r => r.comment), names: !!opts.names }) : null;
