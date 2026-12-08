@@ -879,7 +879,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.08.3"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.08.4"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -1589,6 +1589,8 @@
     const shown = chip._ed && chip._ed.isConnected ? chip._ed : next && next.dataset.task === id && next.classList.contains(row ? "ti-edit-row" : "ti-detail") ? next
       : !row ? document.querySelector('#objectView .ti-detail[data-task="' + id + '"]') : null; // open from its other place on the page
     if (open === undefined) open = !shown;
+    if (open && !shown && db.objects[id]) // one task open at a time: unfolding this one folds the others (their edits are already saved)
+      document.querySelectorAll(".unfolded[data-task]").forEach(c => { if (c.dataset.task !== id && !c.closest(".ti-detail") && c.isConnected) toggleTaskDetail(c, false); });
     if (open && !shown && db.objects[id]) {
       const ed = taskDetailEl(db.objects[id], row ? null : chip), sec = !row && chip.closest(".ps-tasks") && chip.closest(".page-section");
       if (row) { const tr = document.createElement("tr"); tr.className = "ti-edit-row"; tr.dataset.task = id; const td = document.createElement("td"); td.colSpan = chip.children.length; td.appendChild(ed); tr.appendChild(td); chip.after(tr); chip._ed = tr; }
