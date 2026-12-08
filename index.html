@@ -879,7 +879,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.08.4"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.08.5"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -1484,18 +1484,19 @@
     let addNotes = null; // "+ Notes" among the buttons below, while there are none (no empty box above the comment field)
     const paintNotes = () => { notesEl.innerHTML = renderInline(task.content || "", task.id + ":"); notesEl.hidden = !(task.content || "").trim(); if (addNotes) addNotes.hidden = !notesEl.hidden; };
     paintNotes();
-    const editNotes = () => {
+    const editNotes = pt => {
       const wrap = document.createElement("div"); wrap.className = "notes-edit-wrap"; wrap.style.position = "relative";
       const ta = document.createElement("textarea"); ta.className = "ti-detail-edit"; ta.value = task.content || ""; ta.rows = Math.max(3, (task.content || "").split("\n").length + 1);
+      const caretAt = pt && !notesEl.hidden ? rawOffsetFromClick(notesEl, ta.value, pt) : ta.value.length; // where you clicked
       let cancelled = false;
       ta.onkeydown = e => { if (e.key === "Escape") { e.preventDefault(); cancelled = true; ta.blur(); } };
       ta.onblur = () => {
         if (!cancelled && ta.value !== (task.content || "")) { const was = task.content || ""; task.content = ta.value; renameEditedTaskLinks(was, task.content); convertInlineTriggers(task); task.updatedAt = new Date().toISOString(); saveNow(); }
         paintNotes(); if (wrap.isConnected) wrap.replaceWith(notesEl);
       };
-      wrap.appendChild(ta); attachHighlightBar(ta, wrap); notesEl.replaceWith(wrap); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+      wrap.appendChild(ta); attachHighlightBar(ta, wrap); notesEl.replaceWith(wrap); ta.focus({ preventScroll: true }); ta.setSelectionRange(caretAt, caretAt);
     };
-    notesEl.addEventListener("click", e => { if (!e.target.closest(".plink, .task-inline, .ti-hit")) editNotes(); });
+    notesEl.addEventListener("click", e => { if (!e.target.closest(".plink, .task-inline, .ti-hit")) editNotes({ x: e.clientX, y: e.clientY }); });
     notesEl.addEventListener("keydown", e => { if (e.key === "Enter" && e.target === notesEl) { e.preventDefault(); editNotes(); } });
     d.appendChild(notesEl);
     // A comment: one dated line added to its notes ("💬 02/12: …"), so its history stays with the task (and goes to Todoist).
@@ -1917,6 +1918,7 @@
         openObject(target.id);
         return;
       }
+      view._clickAt = { x: e.clientX, y: e.clientY }; // the cursor goes where you clicked
       onEdit(view);
     };
     return view;
@@ -6043,6 +6045,19 @@
   document.addEventListener("mouseup", () => { pointerDown = false; }, true);
 
   // io: which text is edited — the whole notes by default, or one page section ({ get, set, structureChanged }).
+  // Where a click on the notes (reading mode) falls in their text: the line clicked (each shown line is a line of text), and
+  // in it the character, skipping markup that isn't shown ([[ ]], ** **, __ __, == ==). Without a usable point: the end.
+  function rawOffsetFromClick(view, raw, pt) {
+    const r = pt && document.caretRangeFromPoint ? document.caretRangeFromPoint(pt.x, pt.y) : null;
+    if (!r || !view.contains(r.startContainer)) return raw.length;
+    const pre = document.createRange(); pre.setStart(view, 0); pre.setEnd(r.startContainer, r.startOffset);
+    const before = pre.toString(), lineIdx = (before.match(/\n/g) || []).length, col = before.length - before.lastIndexOf("\n") - 1;
+    const lines = raw.split("\n"); if (lineIdx >= lines.length) return raw.length;
+    let off = 0; for (let k = 0; k < lineIdx; k++) off += lines[k].length + 1;
+    const line = lines[lineIdx]; let i = 0, vis = 0;
+    while (i < line.length && vis < col) { const m = line.slice(i).match(/^(\[\[|\]\]|\*\*|__|==(\{\w+\})?)/); if (m) { i += m[0].length; continue; } i++; vis++; }
+    return off + i;
+  }
   function switchContentToEdit(obj, view, io) {
     io = io || { get: () => obj.content || "", set: v => { obj.content = v; } };
     const wrap = document.createElement("div");
@@ -6052,13 +6067,14 @@
     const startText = ta.value; // to recognise an action whose words were edited
     wrap.appendChild(ta);
     const sc = view.closest(".view"), top = sc ? sc.scrollTop : 0;
+    const caretAt = view._clickAt ? rawOffsetFromClick(view, ta.value, view._clickAt) : ta.value.length; view._clickAt = null;
     ta.style.height = view.offsetHeight + "px"; // starts as tall as the text it replaces
     view.replaceWith(wrap);
     // Size the box to its text so the page scrolls (not the box); on a "fill" page CSS stretches it to the window bottom.
     // Measuring shrinks it for an instant, which would pull the page up: the scroll position is put back each time.
     const grow = () => { const y = sc ? sc.scrollTop : 0; ta.style.flex = "none"; ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; ta.style.flex = ""; if (sc) sc.scrollTop = y; };
     grow();
-    ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.focus({ preventScroll: true }); ta.setSelectionRange(caretAt, caretAt); // where you clicked, so it's on screen
     if (sc) sc.scrollTop = top;
     ta.addEventListener("input", grow);
     attachHighlightBar(ta, wrap);
