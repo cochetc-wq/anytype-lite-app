@@ -160,6 +160,21 @@
   .wr-out { white-space: pre-wrap; font: inherit; font-size: var(--fs-sm); background: var(--hover); padding: 8px 10px; border-radius: 8px; max-height: 220px; overflow: auto; }
   .rep-prev p { margin: 6px 0 2px; } .rep-prev ul { margin: 0 0 4px; padding-left: 18px; }
   .sem-head { cursor: default; color: var(--accent); }
+  .ps-cards { display: flex; flex-direction: column; gap: 6px; }
+  .card { border-radius: 10px; background: var(--bg-card); box-shadow: var(--shadow-border); padding: 6px 10px; }
+  .card.card-dragging { opacity: 0.45; }
+  .card.card-drop { box-shadow: 0 -3px 0 var(--accent), var(--shadow-border); }
+  .ps-cards.card-drop { outline: 2px dashed color-mix(in srgb, var(--accent) 50%, transparent); outline-offset: 4px; border-radius: 10px; }
+  .card-action > .task-inline { margin: 0; box-shadow: none; background: transparent; padding-left: 0; }
+  .card-snippet { margin: 2px 0 2px 30px; font-size: var(--fs-xs); color: var(--text-dim); white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .card-carried { opacity: 0.85; border-left: 3px solid var(--border); }
+  .card-note { cursor: text; position: relative; }
+  .card-note .card-text { white-space: pre-wrap; line-height: 1.5; }
+  .card-note .card-mk { position: absolute; top: 4px; right: 6px; font-size: var(--fs-xs); padding: 1px 8px; opacity: 0; }
+  .card-note:hover .card-mk, .card-mk:focus-visible { opacity: 1; }
+  .card-edit, .card-write { width: 100%; font: inherit; line-height: 1.5; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--bg); color: var(--text); resize: none; overflow: hidden; }
+  .card-write { border-style: dashed; background: transparent; }
+  .card-write:focus { border-style: solid; background: var(--bg); outline: none; border-color: var(--accent); }
   .rem-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; max-height: 320px; overflow-y: auto; }
   .rem-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .rem-name { font-weight: 600; min-width: 120px; text-align: left; }
@@ -883,7 +898,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.09.3"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.09.4"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -1367,9 +1382,11 @@
     const fields = {};
     if (projF && Array.isArray(obj.fields[projF.id]) && obj.fields[projF.id].length) fields[projF.id] = obj.fields[projF.id].slice();
     if (prevF) fields[prevF.id] = [obj.id];
-    const content = sections.map(s => "## " + s.title + "\n### Last week\n" + s.thisLines.join("\n").trim() + "\n### This week\n").join("\n\n");
+    const content = isCardsPage(obj) ? sections.map(s => "## " + s.title).join("\n\n") // cards: the open actions come over by themselves
+      : sections.map(s => "## " + s.title + "\n### Last week\n" + s.thisLines.join("\n").trim() + "\n### This week\n").join("\n\n");
     const newId = uid();
     db.objects[newId] = { id: newId, typeId: pageType.id, title: title || "Untitled", fields, content, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    if (isCardsPage(obj)) db.objects[newId].cards = true;
     if (obj.reviewTag) { db.objects[newId].reviewTag = obj.reviewTag; db.objects[newId].reviewByProject = obj.reviewByProject; } // a review page's series keeps reviewing the same tag, the same way
     return newId;
   }
@@ -2708,7 +2725,8 @@
       const owners = t => taskOwners(t).map(o => nm(o)).join(", "), due = t => taskField(t, "Due Date") || "";
       const only = line.match(/^(\s*(?:[-*]\s+)?)\[\[([^\]]+)\]\]\s*$/), ot = only && taskForLink(only[2]);
       if (ot) { const n = numOf.get(ot.id);
-        return only[1] + (n ? "**Action " + n + ":** " : "") + nm(ot.title) + (owners(ot) ? " — " + owners(ot) : "") + (due(ot) ? ", due " + mailDate(due(ot)) : "") + (ot.archived ? " (done)" : ""); }
+        return only[1] + (n ? "**Action " + n + ":** " : "") + nm(ot.title) + (owners(ot) ? " — " + owners(ot) : "") + (due(ot) ? ", due " + mailDate(due(ot)) : "") + (ot.archived ? " (done)" : "") +
+          (isCardsPage(page) ? cardParagraph(page, ot).map(l => "\n" + only[1] + "  " + l).join("") : ""); } // a card: its paragraph under it
       return line.replace(/\[\[([^\]]+)\]\]/g, (m, name) => { const t = taskForLink(name); if (!t) return m; const n = numOf.get(t.id);
         return "**" + nm(t.title) + "**" + (n ? " (action " + n + ")" : t.archived ? " (done)" : ""); });
     }).join("\n");
@@ -3114,19 +3132,19 @@
     const organizer = ev.organizer && (ev.organizer.name || ev.organizer.email) && !/^unknown$/i.test(ev.organizer.name || "") ? resolve(ev.organizer) : null;
     const rec = { title: ev.title, start: o.start ? o.start.toISOString() : null, end: o.start && dur ? new Date(o.start.getTime() + dur).toISOString() : null,
       location: o.location, organizer, invitees, uid: ev.uid || "", seriesKey: ev.seriesKey || "", source: ev.source, capturedAt: now };
-    const block = meetingBlock(rec, agendaFrom(ev.body));
+    const block0 = meetingBlock(rec, agendaFrom(ev.body)), blockFor = p => isCardsPage(p) ? block0.replace(/\n\s*\n/g, "\n") : block0; // on a cards page: one note card
     let page;
     if (o.target === "open" && db.objects[o.openId]) {
       page = db.objects[o.openId];
-      page.content = block + ((page.content || "").trim() ? "\n\n" + page.content : "\n");
+      page.content = blockFor(page) + ((page.content || "").trim() ? "\n\n" + page.content : "\n");
       if (!page.title.trim() || /^untitled$/i.test(page.title.trim())) page.title = o.title;
     } else if (o.target === "series" && db.objects[o.seriesId]) {
       const prev = db.objects[o.seriesId];
       page = db.objects[makeNextWeekPage(prev, parseMeetingSections(prev.content || ""), o.title)];
-      page.content = block + (page.content ? "\n\n" + page.content : "\n");
+      page.content = blockFor(page) + (page.content ? "\n\n" + page.content : "\n");
     } else {
       const id = uid();
-      page = db.objects[id] = { id, typeId: ensureType("Page", COLORS[3], [{ name: "Project", kind: "relation" }]), title: o.title, fields: {}, content: block + "\n", createdAt: now, updatedAt: now };
+      page = db.objects[id] = { id, typeId: ensureType("Page", COLORS[3], [{ name: "Project", kind: "relation" }]), title: o.title, fields: {}, content: block0.replace(/\n\s*\n/g, "\n") + "\n", createdAt: now, updatedAt: now }; // a new page: cards
     }
     page.event = rec; page.updatedAt = now;
     saveNow(); renderSidebar(document.getElementById("searchBox").value); openObject(page.id);
@@ -4333,6 +4351,7 @@
       else { const sec = p.sections[+where.value]; while (sec.lines.length && !sec.lines[sec.lines.length - 1].trim()) sec.lines.pop(); sec.lines.push("", ...text.split("\n")); }
       page.content = joinPageSections(p); page.updatedAt = now;
       made.forEach(id => { db.objects[id].content = ""; }); syncTaskContext(page); // where it came from on the page: its paragraph
+      if (isCardsPage(page)) cardify(page); // a cards page: each action its card, the rest note cards
       saveNow(); closeModal(); if (fresh) openObject(page.id); else renderObjectView(page.id); renderSidebar(document.getElementById("searchBox").value);
       const pg = page;
       showUndoToast("Added the email" + (made.length ? " and " + made.length + " task" + (made.length > 1 ? "s" : "") : "") +
@@ -4590,9 +4609,11 @@
 
       row.dataset.psec = key; // which section a task's editor is in ("Page section"); the side panel jumps here
 
-      const note = notesViewEl(obj, () => { const s = pageSection(obj, key).sec; return s ? s.lines.join("\n") : ""; }, // tasks stay where they were written (also listed beside)
-        obj.id + ":p" + key + ":", v => switchContentToEdit(obj, v, sectionIO(obj, key)));
-      note.className = "section-note ps-note";
+      const g = groups[key === "pre" ? 0 : key + 1] || { tasks: [] }, own = tasksLinkedIn(sec.lines.join("\n"));
+      const note = isCardsPage(obj) ? cardsSectionEl(obj, key, rerender, g.tasks.filter(t => !t.archived && !own.includes(t))) // cards, then the writing box
+        : notesViewEl(obj, () => { const s = pageSection(obj, key).sec; return s ? s.lines.join("\n") : ""; }, // tasks stay where they were written (also listed beside)
+          obj.id + ":p" + key + ":", v => switchContentToEdit(obj, v, sectionIO(obj, key)));
+      if (!isCardsPage(obj)) note.className = "section-note ps-note";
 
       row.append(title, note);
       { // a task dropped on this section (from another section, or a review page's box) moves here
@@ -5686,6 +5707,12 @@
       byProj.title = "On: each reviewed task goes into a topic named after its project (created when needed)";
       byProj.onclick = () => { menu.classList.remove("open"); obj.reviewByProject = !obj.reviewByProject; obj.updatedAt = new Date().toISOString(); saveNow(); renderObjectView(obj.id); };
       menu.append(minutesItem, pasteItem, reviewItem);
+      if (!isCardsPage(obj)) {
+        const conv = document.createElement("button"); conv.setAttribute("role", "menuitem"); conv.innerHTML = ico("grid") + "<span>Convert to cards</span>";
+        conv.title = "Each paragraph with an action becomes its card (its text goes into the task's notes); other paragraphs become note cards. Undo afterwards.";
+        conv.onclick = () => { menu.classList.remove("open"); convertToCards(obj); };
+        menu.append(conv);
+      }
       if (obj.reviewTag) menu.append(byProj, xlOut, xlIn);
       menu.append(nextItem, sep);
     }
@@ -5939,7 +5966,7 @@
       const par = paragraphAround(page, t); if (!par) return;
       const block = contextBlock(page, par), c = t.content || "", m = c.match(contextBlockRe(page)), mem = (t.ctx || {})[page.id];
       if (!m) t.content = c.replace(/\s+$/, "") + (c.trim() ? "\n\n" : "") + block;
-      else if (!backfill && mem && mem.day === day && m[2] === mem.text && m[2] !== block) t.content = c.replace(m[2], block);
+      else if (!backfill && !isCardsPage(page) && mem && mem.day === day && m[2] === mem.text && m[2] !== block) t.content = c.replace(m[2], block); // on a cards page the paragraph lives in the task: only added
       else return;
       (t.ctx = t.ctx || {})[page.id] = { day: backfill ? "" : day, text: block }; t.updatedAt = now; changed.push(t);
     });
@@ -8725,7 +8752,7 @@
     if (side.id && db.objects[side.id]) return sideObject(body, db.objects[side.id]);
     side.id = null;
     const cur = currentView.kind === "object" && db.objects[currentView.id];
-    if (cur && db.types[cur.typeId] && db.types[cur.typeId].name === "Page") sidePageTasks(body, cur);
+    if (cur && db.types[cur.typeId] && db.types[cur.typeId].name === "Page" && !isCardsPage(cur)) sidePageTasks(body, cur); // a cards page shows its tasks itself
     sideSuggestions(body);
   }
   // The open meeting page's tasks, by section: click one to edit it here, drag it onto another section to move it there
@@ -9249,6 +9276,157 @@
       person.email = v || undefined; person.updatedAt = new Date().toISOString(); saveNow(); };
     row.appendChild(inp);
     return row;
+  }
+
+  // ---------- pages as cards ----------
+  // A page made from now on (or converted with ⋯ → Convert to cards) shows, in each section, a list of cards instead of
+  // notes: an action card per task (its paragraph lives in the task's notes, as its "From [[page]]" block) and a note card
+  // per other paragraph. Each section ends with a writing box: you write freely as before ([] title @@who dd/mm, /Topic,
+  // Tab…); leaving it (or Ctrl+Enter) makes each paragraph a card. Cards and sections can be dragged. The page's text
+  // keeps the same form (sections; "- [[Task]]" lines; paragraphs), so everything that reads pages keeps working.
+  // page.cards: true = cards, false = notes; unset: cards if made since this version first started (db.cardsFrom).
+  function isCardsPage(p) { return !!p && (p.cards === true || (p.cards === undefined && !!db.cardsFrom && (p.createdAt || "") >= db.cardsFrom)); }
+  const CARD_LINK = /^\s*(?:[-*]\s+)?\[\[([^\]]+)\]\]\s*$/;
+  // A section's text as cards: blocks split by blank lines; a line that is only a task link is a card of its own.
+  function cardBlocks(lines) {
+    const out = []; let cur = null;
+    lines.forEach(l => {
+      const m = l.match(CARD_LINK), t = m && taskForLink(m[1]);
+      if (!l.trim()) { cur = null; return; }
+      if (t) { out.push({ lines: [l], task: t }); cur = null; return; }
+      if (!cur) { cur = { lines: [] }; out.push(cur); }
+      cur.lines.push(l);
+    });
+    return out;
+  }
+  const blocksToLines = blocks => blocks.flatMap((b, i) => (i ? [""] : []).concat(b.lines));
+  // Paragraphs that hold tasks become their action cards, once each task's notes have this page's paragraph (so nothing
+  // written is lost); a paragraph with a done task, or one whose text isn't in the task yet, stays a note card.
+  function cardify(page) {
+    const p = splitPageSections(page.content), re = contextBlockRe(page);
+    [p.pre].concat(p.sections).forEach(s => {
+      const out = [], paras = []; let cur = null; // whole paragraphs (between blank lines), the task's line included
+      s.lines.forEach(l => { if (!l.trim()) { cur = null; return; } if (!cur) { cur = { lines: [] }; paras.push(cur); } cur.lines.push(l); });
+      paras.forEach(b => {
+        const one = b.lines.length === 1 && b.lines[0].match(CARD_LINK), t1 = one && taskForLink(one[1]);
+        if (t1) { out.push({ lines: b.lines, task: t1 }); return; }
+        const ts = tasksLinkedIn(b.lines.join("\n"));
+        if (ts.length && ts.every(t => !t.archived && re.test(t.content || ""))) ts.forEach(t => out.push({ lines: ["- [[" + t.title + "]]"], task: t }));
+        else out.push(b);
+      });
+      s.lines = blocksToLines(out);
+    });
+    page.content = joinPageSections(p);
+  }
+  // Text written in a section's box: added at its end, then the same steps as notes ([] → tasks with their paragraph,
+  // /Topic → sections, people and dates), then each paragraph becomes a card.
+  function commitCardText(page, key, text) {
+    if (!text.trim()) return false;
+    const p = splitPageSections(page.content), sec = key === "pre" ? p.pre : p.sections[+key]; if (!sec) return false;
+    while (sec.lines.length && !sec.lines[sec.lines.length - 1].trim()) sec.lines.pop();
+    sec.lines.push(...(sec.lines.length ? [""] : []), ...text.replace(/\r/g, "").replace(/\s+$/, "").split("\n"));
+    page.content = joinPageSections(p); page.updatedAt = new Date().toISOString();
+    convertInlineTriggers(page); cardify(page); saveNow();
+    return true;
+  }
+  // Moves a card (block bi of section from) before block ti of section to (ti undefined: at the end).
+  function moveCard(page, from, bi, to, ti) {
+    const p = splitPageSections(page.content), secOf = k => k === "pre" ? p.pre : p.sections[+k];
+    const fs = secOf(from), tsec = secOf(to); if (!fs || !tsec) return;
+    const fb = cardBlocks(fs.lines), moving = fb.splice(bi, 1)[0]; if (!moving) return;
+    const tb = fs === tsec ? fb : cardBlocks(tsec.lines);
+    let at = ti === undefined ? tb.length : ti; if (fs === tsec && ti !== undefined && ti > bi) at--;
+    tb.splice(Math.max(0, Math.min(at, tb.length)), 0, moving);
+    fs.lines = blocksToLines(fb); if (fs !== tsec) tsec.lines = blocksToLines(tb);
+    if (moving.task && tsec.title) sectionFromHeading(moving.task, page, tsec.title); // a project's section of that name
+    page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow();
+  }
+  // A task's paragraph from this page (its "From [[page]]" block), for the card and the minutes.
+  function cardParagraph(page, t) {
+    const m = (t.content || "").match(contextBlockRe(page));
+    return m ? m[2].split("\n").filter(l => l.startsWith("> ")).map(l => l.slice(2)) : [];
+  }
+  // The cards of a section, then its writing box.
+  function cardsSectionEl(page, key, rerender, carried) {
+    const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
+    const wrap = el("div", "ps-note ps-cards"), { sec } = pageSection(page, key);
+    const blocks = sec ? cardBlocks(sec.lines) : [];
+    const dragStart = (node, bi, task) => { node.draggable = true; node.addEventListener("dragstart", e => {
+      e.stopPropagation(); e.dataTransfer.setData("text/x-card", JSON.stringify({ page: page.id, key: String(key), bi })); if (task) e.dataTransfer.setData("text/x-task", task.id);
+      e.dataTransfer.effectAllowed = "move"; node.classList.add("card-dragging"); });
+      node.addEventListener("dragend", () => node.classList.remove("card-dragging")); };
+    const dropOn = (node, bi) => { // a card dropped here goes before this one (bi undefined: at the end of the section)
+      node.addEventListener("dragover", e => { const t = e.dataTransfer.types; if (t.includes("text/x-card") || t.includes("text/x-task")) { e.preventDefault(); e.stopPropagation(); node.classList.add("card-drop"); } });
+      node.addEventListener("dragleave", e => { if (!node.contains(e.relatedTarget)) node.classList.remove("card-drop"); });
+      node.addEventListener("drop", e => {
+        node.classList.remove("card-drop"); const c = e.dataTransfer.getData("text/x-card"), tid = e.dataTransfer.getData("text/x-task");
+        if (!c && !tid) return; e.preventDefault(); e.stopPropagation();
+        let src = null; try { src = c && JSON.parse(c); } catch (x) { src = null; }
+        if (src && src.page === page.id) moveCard(page, src.key, src.bi, String(key), bi);
+        else if (tid && db.objects[tid]) { movePageTask(page, db.objects[tid], String(key)); if (bi !== undefined) { const s2 = pageSection(page, key).sec, all = cardBlocks(s2.lines); moveCard(page, String(key), all.length - 1, String(key), bi); } }
+        rerender();
+      });
+    };
+    blocks.forEach((b, bi) => {
+      if (b.task) {
+        const t = b.task, card = el("div", "card card-action" + (t.archived ? " done" : "")); card.innerHTML = taskChipHtmlBlock(t);
+        const para = cardParagraph(page, t);
+        if (para.length) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(para.slice(0, 2).join("\n"), "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
+        dragStart(card, bi, t); dropOn(card, bi); wrap.appendChild(card);
+      } else {
+        const card = el("div", "card card-note"), view = el("div", "card-text"); view.innerHTML = renderInline(b.lines.join("\n"), "cn:" + page.id + ":" + key + ":" + bi);
+        const mk = el("button", "btn-inline card-mk", "Make it an action"); mk.type = "button"; mk.title = "Its first line becomes the action's title; the rest, its notes";
+        mk.onclick = e => { e.stopPropagation(); const first = b.lines[0].replace(/^\s*[-*]\s+/, "").trim();
+          editNote(b.lines.slice(1).length ? "[] " + first + "\n" + b.lines.slice(1).join("\n") : "[] " + first); };
+        const editNote = preset => { // a note card is edited in place: empty it to delete it; [] in it makes it an action
+          const ta = el("textarea", "card-edit"); ta.value = preset != null ? preset : b.lines.join("\n"); ta.rows = Math.max(2, ta.value.split("\n").length);
+          autoGrow(ta); attachTabIndent(ta); card.replaceChildren(ta); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+          let done = false;
+          const save = () => { if (done) return; done = true;
+            const p = splitPageSections(page.content), s = key === "pre" ? p.pre : p.sections[+key], all = cardBlocks(s.lines);
+            if (ta.value.trim()) all[bi] = { lines: ta.value.replace(/\s+$/, "").split("\n") }; else all.splice(bi, 1);
+            s.lines = blocksToLines(all); page.content = joinPageSections(p); page.updatedAt = new Date().toISOString();
+            convertInlineTriggers(page); cardify(page); saveNow(); rerender(); };
+          ta.onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ta.blur(); } else if (e.key === "Escape") { done = true; rerender(); } };
+          ta.onblur = () => { if (pointerDown) document.addEventListener("mouseup", () => setTimeout(save, 0), { once: true }); else setTimeout(save, 0); };
+        };
+        view.onclick = e => { if (e.target.closest(".plink, .task-inline, .ti-hit")) return; editNote(); };
+        card.append(view, mk); dragStart(card, bi); dropOn(card, bi); wrap.appendChild(card);
+      }
+    });
+    (carried || []).forEach(t => { // open actions from earlier meetings' section of the same name
+      const card = el("div", "card card-action card-carried"); card.innerHTML = taskChipHtmlBlock(t);
+      card.appendChild(el("div", "card-snippet", "from an earlier meeting"));
+      card.draggable = true; card.addEventListener("dragstart", e => { e.dataTransfer.setData("text/x-task", t.id); e.dataTransfer.effectAllowed = "move"; });
+      wrap.appendChild(card);
+    });
+    attachTaskListDelegation(wrap, rerender, true); makeUnfoldable(wrap, rerender);
+    // The writing box: free text; leaving it (or Ctrl+Enter) makes cards. "## " or "/Topic" lines start new sections.
+    const boxWrap = el("div", "card-write-wrap"); boxWrap.style.position = "relative";
+    const ta = el("textarea", "card-write"); ta.rows = 2; ta.dataset.psec = key;
+    ta.placeholder = blocks.length || (carried || []).length ? "Write here… ([] for an action, @@person, dd/mm; a blank line between cards)" : "Write here… [] Title @@person dd/mm makes an action; other paragraphs, notes. Ctrl+Enter or click away to add.";
+    autoGrow(ta);
+    attachMentionPicker(ta, { container: boxWrap, allowed: () => ["#", "@", "@@"],
+      onPick(trigger, target, c) { const after = ta.value.slice(c.end), ins = "[[" + target.title + "]]" + (/^\s/.test(after) ? "" : " "); ta.value = ta.value.slice(0, c.start) + ins + after; ta.focus(); ta.setSelectionRange(c.start + ins.length, c.start + ins.length); } });
+    attachSlashCommand(ta, boxWrap, { sections: () => ((pageProject(page) || {}).sections || []).map(x => x.name) });
+    attachTabIndent(ta);
+    let again = false;
+    const commit = () => { const text = ta.value; if (!text.trim()) return; ta.value = "";
+      if (commitCardText(page, key, text)) { rerender(); if (again) { again = false; const nb = document.querySelector('#objectView .card-write[data-psec="' + key + '"]'); if (nb) nb.focus({ preventScroll: true }); } } };
+    ta.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.defaultPrevented) { e.preventDefault(); again = true; commit(); } });
+    ta.addEventListener("blur", () => { if (!ta.value.trim()) return; if (pointerDown) document.addEventListener("mouseup", () => setTimeout(commit, 0), { once: true }); else setTimeout(commit, 0); });
+    boxWrap.appendChild(ta); wrap.appendChild(boxWrap);
+    dropOn(wrap); // dropped on the section, outside a card: at its end
+    return wrap;
+  }
+  // ⋯ → Convert to cards (a page of notes): each paragraph with an action becomes its card (its text goes into the task's
+  // notes first, as for any meeting); other paragraphs become note cards. Undo puts the page back as it was.
+  function convertToCards(page) {
+    const before = { content: page.content, cards: page.cards, tasks: tasksLinkedIn(page.content || "").map(t => [t, t.content, t.ctx]) };
+    syncTaskContext(page, true); cardify(page); page.cards = true; page.updatedAt = new Date().toISOString(); saveNow();
+    renderObjectView(page.id);
+    showUndoToast("Converted to cards", () => { page.content = before.content; if (before.cards === undefined) delete page.cards; else page.cards = before.cards;
+      before.tasks.forEach(([t, c, x]) => { t.content = c; t.ctx = x; }); saveNow(); renderObjectView(page.id); });
   }
 
   // ---------- weekly reports ----------
@@ -10278,6 +10456,7 @@
   load();
   updateRadarBtn(); // its count, from the loaded data
   paintHandOver(); // the warning, if this device handed its data over
+  if (!db.cardsFrom) { db.cardsFrom = new Date().toISOString(); saveNow(); } // pages made from now on are cards; older ones keep their notes
   // Once: existing open tasks get the paragraph of every meeting that mentions them, oldest first (only added; Undo).
   if (!db.ctxBackfill) {
     const before = new Map();
