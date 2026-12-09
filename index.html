@@ -877,7 +877,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.08.9"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.09"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -1470,7 +1470,7 @@
         if (!cancelled && ta.value !== (task.content || "")) { const was = task.content || ""; task.content = ta.value; renameEditedTaskLinks(was, task.content); convertInlineTriggers(task); task.updatedAt = new Date().toISOString(); saveNow(); }
         paintNotes(); if (wrap.isConnected) wrap.replaceWith(notesEl);
       };
-      wrap.appendChild(ta); attachHighlightBar(ta, wrap); notesEl.replaceWith(wrap); ta.focus({ preventScroll: true }); ta.setSelectionRange(caretAt, caretAt);
+      wrap.appendChild(ta); attachHighlightBar(ta, wrap); attachTabIndent(ta); notesEl.replaceWith(wrap); ta.focus({ preventScroll: true }); ta.setSelectionRange(caretAt, caretAt);
     };
     notesEl.addEventListener("click", e => { if (!e.target.closest(".plink, .task-inline, .ti-hit")) editNotes({ x: e.clientX, y: e.clientY }); });
     notesEl.addEventListener("keydown", e => { if (e.key === "Enter" && e.target === notesEl) { e.preventDefault(); editNotes(); } });
@@ -2647,7 +2647,7 @@
       const l = line.trimEnd();
       let m;
       if (!l.trim()) { closeList(); return; }
-      if ((m = l.match(/^\s*[-*]\s+(.*)$/))) { if (!list) { html += '<ul style="margin:2px 0 6px 0;padding-left:22px;">'; list = true; } html += '<li style="margin:0 0 2px;">' + inline(m[1]) + "</li>"; text.push("  • " + plain(m[1])); return; }
+      if ((m = l.match(/^(\s*)[-*]\s+(.*)$/))) { const lv = Math.floor(m[1].length / 2); /* an indented bullet stays indented (2 spaces a level) */ if (!list) { html += '<ul style="margin:2px 0 6px 0;padding-left:22px;">'; list = true; } html += '<li style="margin:0 0 2px ' + lv * 20 + 'px;">' + inline(m[2]) + "</li>"; text.push("  " + "  ".repeat(lv) + "• " + plain(m[2])); return; }
       closeList();
       if ((m = l.match(/^#{1,3}\s+(.*)$/))) { html += '<p style="margin:8px 0 2px;font-weight:600;">' + inline(m[1]) + "</p>"; text.push(plain(m[1]).toUpperCase()); }
       else if ((m = l.match(/^>\s?(.*)$/))) { html += '<p style="margin:0 0 4px;padding-left:10px;border-left:3px solid #d9d4cb;' + MAIL_DIM + '">' + inline(m[1]) + "</p>"; text.push("  > " + plain(m[1])); }
@@ -4679,8 +4679,8 @@
     if (/^-{3,}\s*$/.test(line)) return '<span class="content-hr"></span>';
     const q = line.match(/^>\s?(.*)$/);
     if (q) return '<span class="content-quote">' + renderInlineSegment(q[1]) + "</span>";
-    const li = line.match(/^-\s+(.*)$/);
-    if (li) return '<span class="content-li">' + renderInlineSegment(li[1]) + "</span>";
+    const li = line.match(/^( *)-\s+(.*)$/);
+    if (li) return '<span class="content-li"' + (li[1].length >= 2 ? ' style="margin-left:' + Math.floor(li[1].length / 2) * 18 + 'px"' : "") + ">" + renderInlineSegment(li[2]) + "</span>"; // 2 spaces a level
     return renderInlineSegment(line);
   }
 
@@ -6066,6 +6066,23 @@
     if (window.ResizeObserver) new ResizeObserver(schedule).observe(ta);
     schedule();
   }
+  // Tab indents the line (or every selected line) by one level, 2 spaces; Shift+Tab takes one level off. Done through the
+  // browser's own editing, so Ctrl+Z undoes it. While a # @ / list is open, Tab picks from it instead (handled before).
+  function attachTabIndent(ta) {
+    ta.addEventListener("keydown", e => {
+      if (e.key !== "Tab" || e.defaultPrevented || e._mentionHandled || e.ctrlKey || e.altKey || e.metaKey) return;
+      e.preventDefault();
+      const v = ta.value, s0 = ta.selectionStart, s1 = ta.selectionEnd;
+      const a = v.lastIndexOf("\n", s0 - 1) + 1, endNl = v.indexOf("\n", s1 > s0 && v[s1 - 1] === "\n" ? s1 - 1 : s1), b = endNl < 0 ? v.length : endNl;
+      const lines = v.slice(a, b).split("\n");
+      const out = lines.map(l => e.shiftKey ? l.replace(/^ {1,2}/, "") : "  " + l);
+      const delta0 = out[0].length - lines[0].length, total = out.join("\n").length - (b - a);
+      ta.focus(); ta.setSelectionRange(a, b);
+      if (!document.execCommand || !document.execCommand("insertText", false, out.join("\n"))) { ta.setRangeText(out.join("\n"), a, b, "end"); ta.dispatchEvent(new Event("input")); }
+      const ns = Math.max(a, s0 + delta0), ne = s1 === s0 ? ns : Math.max(ns, s1 + total);
+      ta.setSelectionRange(ns, ne);
+    });
+  }
   function switchContentToEdit(obj, view, io) {
     io = io || { get: () => obj.content || "", set: v => { obj.content = v; } };
     const wrap = document.createElement("div");
@@ -6137,6 +6154,7 @@
       }
     });
     attachSlashCommand(ta, wrap, db.types[obj.typeId] && db.types[obj.typeId].name === "Page" ? { sections: () => ((pageProject(obj) || {}).sections || []).map(x => x.name) } : null);
+    attachTabIndent(ta); // after the pickers: an open list takes Tab first
   }
 
   // "/" at the start of a line opens a small heading menu (Capacities/Notion convention). Typing after
