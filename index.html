@@ -159,6 +159,7 @@
   .rep-draft { width: 100%; margin-top: 6px; font: inherit; font-size: var(--fs-sm); }
   .wr-out { white-space: pre-wrap; font: inherit; font-size: var(--fs-sm); background: var(--hover); padding: 8px 10px; border-radius: 8px; max-height: 220px; overflow: auto; }
   .rep-prev p { margin: 6px 0 2px; } .rep-prev ul { margin: 0 0 4px; padding-left: 18px; }
+  .sem-head { cursor: default; color: var(--accent); }
   .rd-learned { margin: 8px 0; font-size: var(--fs-xs); color: var(--text-dim); }
   #sideBtn { margin-left: auto; }
   #sideBtn .ico { transform: scaleX(-1); }
@@ -877,7 +878,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.09"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.09.2"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -5149,6 +5150,7 @@
 
     add(buildArchiveGroup(f, matches));
     updateNavButtons(); // labels follow renames/deletes
+    if (f) scheduleSemantic(f); // and what's close in meaning
   }
 
   // ---------- view switching ----------
@@ -8429,6 +8431,60 @@
     }
   }
 
+  // ---------- search by meaning ----------
+  // Words typed in the search box also find what's close in meaning, with the local AI of "Possibly related" (when it's
+  // set up): the words become the same kind of vector as every task and page section, and the nearest ones that stand
+  // out from the rest are listed as "✦ Related by meaning", nearest first. Items the words already found are left out.
+  const semCache = new Map(); // query -> results, this session
+  let semTimer = null;
+  // The model itself loads only when needed (on startup only the stored vectors are read): a search starts it.
+  async function aiReady(ms) {
+    if (ai.state === "stored") aiStart();
+    for (let t = 0; t < ms && ai.state !== "ready"; t += 200) { if (ai.state === "off" || ai.state === "error") return false; await new Promise(r => setTimeout(r, 200)); }
+    return ai.state === "ready" && !!ai.embed;
+  }
+  async function semanticSearch(q) {
+    q = (q || "").trim().toLowerCase();
+    if (q.length < 3 || ai.state === "off" || ai.state === "error" || !(await aiReady(30000))) return null;
+    if (semCache.has(q)) return semCache.get(q);
+    for (let i = 0; i < 20 && ai.busy; i++) await new Promise(r => setTimeout(r, 150)); // indexing: let its batch finish
+    const out = await ai.embed(["query: " + q], { pooling: "mean", normalize: true }), qv = out.data, best = new Map();
+    ai.vectors.forEach((e, key) => {
+      const k = String(key), id = k.split("#")[0], o = db.objects[id];
+      if (!o || o.archived || !db.types[o.typeId] || !e || !e.v || e.v.length !== qv.length) return;
+      let sc = 0; for (let i = 0; i < qv.length; i++) sc += qv[i] * e.v[i];
+      const b = best.get(id); if (!b || sc > b.s) best.set(id, { o, s: sc, key: k });
+    });
+    const list = [...best.values()]; if (!list.length) return [];
+    const mean = list.reduce((a, x) => a + x.s, 0) / list.length, sd = Math.sqrt(list.reduce((a, x) => a + (x.s - mean) ** 2, 0) / list.length) || 1;
+    const res = list.filter(x => x.s >= mean + sd).sort((a, b) => b.s - a.s).slice(0, 10).map(x => { // clearly above the rest; the 10 nearest at most
+      const i = x.key.includes("#") ? +x.key.split("#")[1] : 0, sec = i > 0 ? (splitPageSections(x.o.content).sections[i - 1] || {}).title : null; // "#0" is a page's top part
+      return { o: x.o, section: sec ? sec.trim() : null };
+    });
+    semCache.set(q, res);
+    return res;
+  }
+  const semIcon = o => ({ Tasks: "check-square", Page: "page", Projects: "folder", Areas: "area", Persons: "person", Tags: "tag" })[db.types[o.typeId].name] || "square";
+  // The sidebar while searching: the group appears a moment after you stop typing, under "Open all results".
+  function scheduleSemantic(f) {
+    clearTimeout(semTimer);
+    if (ai.state === "off" || ai.state === "error" || f.length < 3) return; // not set up on this PC
+    semTimer = setTimeout(async () => {
+      let res = null; try { res = await semanticSearch(f); } catch (e) { console.error(e); }
+      const box = document.getElementById("searchBox"), list = document.getElementById("typeList");
+      if (!res || box.value.trim().toLowerCase() !== f) return;
+      const old = document.getElementById("semGroup"); if (old) old.remove();
+      const exact = new Set(searchMatches(f).map(o => o.id)), items = res.filter(x => !exact.has(x.o.id));
+      if (!items.length) return;
+      const group = document.createElement("div"); group.className = "type-group"; group.id = "semGroup";
+      const head = document.createElement("div"); head.className = "type-head sem-head"; head.innerHTML = "<span>✦ Related by meaning</span>"; head.title = "Close in meaning to what you typed (local AI)";
+      group.appendChild(head);
+      items.forEach(x => { const label = (x.o.title || "Untitled") + (x.section ? " › " + x.section : ""), it = sidebarItem(x.o, label, "", semIcon(x.o)); it.title = label; group.appendChild(it); });
+      const link = list.querySelector(".results-link");
+      if (link) link.after(group); else list.prepend(group);
+    }, 300);
+  }
+
   // ---------- search results: open them all, edit several at once ----------
   // Enter in the search box opens every match (not archived) on the main screen, grouped by type, with checkboxes.
   // With items ticked: Set project, Add / Remove tag or person, Mark done, Delete. Each asks first, then offers Undo.
@@ -8443,8 +8499,24 @@
   const fieldOf = (o, test) => (db.types[o.typeId] ? db.types[o.typeId].fields.find(test) : null);
   const projFieldOf = o => fieldOf(o, f => f.name === "Project" && f.kind === "relation");
   const tagsFieldOf = o => fieldOf(o, f => f.kind === "tags");
+  function renderResultsMeaning(el, q) {
+    semanticSearch(q).then(res => {
+      if (!res || currentView.kind !== "results" || currentView.id !== q || !el.isConnected) return;
+      const exact = new Set(searchMatches(q).map(o => o.id)), items = res.filter(x => !exact.has(x.o.id));
+      if (!items.length) return;
+      const gh = document.createElement("div"); gh.className = "day-head"; gh.textContent = "✦ Related by meaning (" + items.length + ")"; el.appendChild(gh);
+      items.forEach(x => {
+        const row = document.createElement("div"); row.className = "page-list-item"; row.dataset.id = x.o.id;
+        row.insertAdjacentHTML("beforeend", ico(semIcon(x.o)));
+        const t = document.createElement("span"); t.className = "pli-title"; t.textContent = (x.o.title || "Untitled") + (x.section ? " › " + x.section : "");
+        const meta = document.createElement("span"); meta.className = "pli-project"; meta.textContent = relProject(x.o) || "";
+        row.append(t, meta); row.onclick = () => openObject(x.o.id); el.appendChild(row);
+      });
+    }).catch(e => console.error(e));
+  }
   function renderResults(el, q) {
     const rerender = () => { if (currentView.kind === "results" && currentView.id === q) { const y = el.scrollTop; el.innerHTML = ""; renderResults(el, q); el.scrollTop = y; } };
+    renderResultsMeaning(el, q); // added at the end once found
     const matches = searchMatches(q), ids = new Set(matches.map(o => o.id));
     if (!resultsSel.has(q)) resultsSel.set(q, new Set());
     const sel = resultsSel.get(q); [...sel].forEach(id => { if (!ids.has(id)) sel.delete(id); }); // gone (deleted, done, no longer matching)
