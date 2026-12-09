@@ -160,6 +160,11 @@
   .wr-out { white-space: pre-wrap; font: inherit; font-size: var(--fs-sm); background: var(--hover); padding: 8px 10px; border-radius: 8px; max-height: 220px; overflow: auto; }
   .rep-prev p { margin: 6px 0 2px; } .rep-prev ul { margin: 0 0 4px; padding-left: 18px; }
   .sem-head { cursor: default; color: var(--accent); }
+  .rem-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; max-height: 320px; overflow-y: auto; }
+  .rem-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .rem-name { font-weight: 600; min-width: 120px; text-align: left; }
+  .rem-mail { font-size: var(--fs-xs); color: var(--text-dim); flex: 1 1 200px; } .rem-missing { color: var(--danger); }
+  .rem-what { font-size: var(--fs-xs); color: var(--text-dim); }
   .rd-learned { margin: 8px 0; font-size: var(--fs-xs); color: var(--text-dim); }
   #sideBtn { margin-left: auto; }
   #sideBtn .ico { transform: scaleX(-1); }
@@ -878,7 +883,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.09.2"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.09.3"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -2770,13 +2775,13 @@
       return ok;
     }
   }
-  function downloadEml(subject, html, text) {
+  function downloadEml(subject, html, text, to) { // to: an address for the draft's To (optional)
     const b64 = s => { const bytes = new TextEncoder().encode(s); let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); };
     const wrap = s => s.replace(/.{76}/g, "$&\r\n"), boundary = "=_part_" + Date.now().toString(36);
-    const eml = ["X-Unsent: 1", "Subject: =?UTF-8?B?" + b64(subject) + "?=", "MIME-Version: 1.0", 'Content-Type: multipart/alternative; boundary="' + boundary + '"', "",
+    const eml = ["X-Unsent: 1"].concat(to ? ["To: " + to] : [], ["Subject: =?UTF-8?B?" + b64(subject) + "?=", "MIME-Version: 1.0", 'Content-Type: multipart/alternative; boundary="' + boundary + '"', "",
       "--" + boundary, "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", wrap(b64(text)),
       "--" + boundary, "Content-Type: text/html; charset=UTF-8", "Content-Transfer-Encoding: base64", "",
-      wrap(b64('<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' + html + "</body></html>")), "--" + boundary + "--", ""].join("\r\n");
+      wrap(b64('<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' + html + "</body></html>")), "--" + boundary + "--", ""]).join("\r\n");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([eml], { type: "message/rfc822" }));
     a.download = subject.replace(/[\\/:*?"<>|]+/g, "-").slice(0, 120) + ".eml";
@@ -5485,7 +5490,9 @@
     head.innerHTML = '<span class="title-kind">' + ico("grid") + '</span><span class="map-title">Who owes what</span>';
     const tog = document.createElement("label"); tog.className = "owes-toggle"; const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = lateOnly;
     cb.onchange = () => { opts.lateOnly = cb.checked; saveDebounced(); openOwes(); };
-    tog.append(cb, document.createTextNode(" Only late ones")); head.appendChild(tog); el.appendChild(head);
+    tog.append(cb, document.createTextNode(" Only late ones")); head.appendChild(tog);
+    const rem = document.createElement("button"); rem.type = "button"; rem.className = "btn-inline"; rem.textContent = "✉ Prepare reminders"; rem.title = "An Outlook draft for each person with actions late or due this coming week";
+    rem.onclick = showReminders; head.appendChild(rem); el.appendChild(head);
     const intro = document.createElement("div"); intro.className = "meet-src"; intro.textContent = "Open actions by person (rows) and project (columns); late ones in red. Click a number to see the tasks below."; el.appendChild(intro);
     const cells = new Map(), rowTot = new Map(), colTot = new Map();
     objectsOfType(F.t.id).forEach(t => {
@@ -5723,7 +5730,7 @@
       appendNotes(el, obj);
       el.appendChild(buildAreaProjects(obj));
     } else if (type.name === "Persons") {
-      el.appendChild(aliasesRow(obj));
+      el.appendChild(aliasesRow(obj)); el.appendChild(emailRow(obj));
       if (type.fields.length) {
         const grid = document.createElement("div"); grid.className = "field-grid";
         type.fields.forEach(f => grid.append(...fieldRowElements(obj, f)));
@@ -9143,6 +9150,107 @@
     pick.click();
   }
 
+  // ---------- chasing actions: weekly reminders ----------
+  // Who owes what → "✉ Prepare reminders": for each person (not you) with actions late or due in the coming 7 days, an
+  // Outlook draft (.eml, English, To: their address) listing them, late first. Addresses come from the person's page, or
+  // are found in the invites you dropped (organiser and invitees). Preparing a draft records the chase on each action
+  // (task.chased = dates, kept out of its notes): the Radar then doesn't flag an action chased in the last 7 days as
+  // overdue, and lists those chased twice and still late. From the chase day (db.chase.day, 1 = Monday) the Radar says
+  // when this week's reminders are due.
+  const chaseState = () => (db.chase = db.chase || { day: 1, weeks: {} });
+  function findPersonEmails() { // fills missing addresses from meeting invites; returns the people found
+    const PT = typeByName("Persons"); if (!PT) return [];
+    const people = objectsOfType(PT.id).filter(p => !p.archived), found = [];
+    meetingPages().forEach(pg => { const ev = pg.event; if (!ev) return;
+      [ev.organizer].concat(ev.invitees || []).forEach(a => {
+        if (!a || !a.email || !/@/.test(a.email)) return;
+        const p = (a.personId && db.objects[a.personId]) || people.find(x => personNames(x).some(n => personKey(n) === personKey(a.name || "")));
+        if (p && !p.email) { p.email = a.email.trim(); p.updatedAt = new Date().toISOString(); found.push(p); }
+      });
+    });
+    if (found.length) saveNow();
+    return found;
+  }
+  function chaseList() {
+    const F = taskFields(); if (!F) return [];
+    const me = (db.radar || {}).me, today = dateToday(), soon = (() => { const d = new Date(); d.setDate(d.getDate() + 7); return fmtDate(d); })(), by = new Map();
+    objectsOfType(F.t.id).forEach(t => {
+      if (t.archived) return; const due = (F.due && t.fields[F.due.id] || "").slice(0, 10); if (!due || due > soon) return;
+      ownersOf(t, F).forEach(p => { if (p.id === me || p.archived) return; (by.get(p) || by.set(p, []).get(p)).push({ t, due, late: due < today }); });
+    });
+    return [...by.entries()].map(([p, items]) => ({ p, items: items.sort((a, b) => (b.late - a.late) || a.due.localeCompare(b.due)) }))
+      .sort((a, b) => personDisplayName(a.p).localeCompare(personDisplayName(b.p)));
+  }
+  function reminderDoc(p, items) {
+    const nm = fullNamer(), me = db.radar && db.radar.me && db.objects[db.radar.me], week = isoWeek(new Date()).slice(6);
+    const name = personDisplayName(p), first = isInitials(name) ? "" : " " + name.split(" ")[0];
+    const where = t => { const pages = meetingPages().filter(pg => tasksLinkedIn(pg.content).includes(t)).sort((a, b) => pageDateKey(b).localeCompare(pageDateKey(a)));
+      return [relProject(t), pages[0] ? pages[0].title : ""].filter(Boolean).join(" · "); };
+    const lastComment = t => { const m = (t.content || "").match(/💬 (\d{2}\/\d{2}): ([^\n]*)(?![\s\S]*💬)/); return m ? m[1] + ": " + nm(m[2]) : ""; };
+    const late = items.filter(x => x.late).length, today = new Date(dateToday() + "T12:00:00");
+    const rows = items.map((x, i) => { const days = Math.round((today - new Date(x.due + "T12:00:00")) / 864e5);
+      return { n: i + 1, title: nm(x.t.title), due: mailDate(x.due) + (x.late ? " (" + days + " day" + (days > 1 ? "s" : "") + " late)" : ""), late: x.late, where: where(x.t), comment: lastComment(x.t) }; });
+    const td = (v, st) => '<td style="' + MAIL_TD + (st || "") + '">' + mailEsc(String(v)) + "</td>";
+    const html = '<div style="' + MAIL_FONT + '"><p>Hello' + mailEsc(first) + ",</p><p>Here are your actions that are " + (late ? "late or " : "") + "due this coming week. Could you let me know where they stand?</p>" +
+      '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;' + MAIL_FONT + '"><tr>' + ["#", "Action", "Due", "From", "Latest comment"].map(h => '<th style="' + MAIL_TH + '">' + h + "</th>").join("") + "</tr>" +
+      rows.map(r => "<tr>" + td(r.n, "text-align:right;" + MAIL_DIM) + td(r.title) + td(r.due, "white-space:nowrap;" + (r.late ? "color:#b3403a;font-weight:600;" : "")) + td(r.where, MAIL_DIM) + td(r.comment, MAIL_DIM) + "</tr>").join("") +
+      "</table><p>Thanks,<br>" + mailEsc(me ? personDisplayName(me) : "") + "</p></div>";
+    const text = "Hello" + first + ",\n\nHere are your actions that are " + (late ? "late or " : "") + "due this coming week. Could you let me know where they stand?\n\n" +
+      rows.map(r => r.n + ". " + r.title + " — due " + r.due + (r.where ? " — " + r.where : "") + (r.comment ? " — " + r.comment : "")).join("\n") + "\n\nThanks,\n" + (me ? personDisplayName(me) : "") + "\n";
+    return { subject: "Your actions — week " + week + (late ? " (" + late + " late)" : ""), html, text };
+  }
+  function markChased(items) {
+    const today = dateToday();
+    items.forEach(x => { const c = x.t.chased = x.t.chased || []; if (c[c.length - 1] !== today) c.push(today); });
+    chaseState().weeks[isoWeek(new Date())] = today; saveNow(); updateRadarBtn();
+  }
+  function showReminders() {
+    const overlay = document.getElementById("modalOverlay"), box = document.getElementById("modalBox");
+    const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
+    const found = findPersonEmails(), list = chaseList(), st = chaseState();
+    overlay.style.display = "flex"; box.innerHTML = "";
+    const wrap = el("div", "meet-wrap"); box.appendChild(wrap);
+    wrap.appendChild(el("div", "modal-heading", "Reminders — week " + isoWeek(new Date()).slice(6)));
+    wrap.appendChild(el("div", "meet-src", list.length ? "Each person gets an Outlook draft with their actions late or due this coming week. Open each draft and click Send (you can add a line first)." : "Nobody has actions late or due this coming week."));
+    if (found.length) wrap.appendChild(el("div", "meet-note", "Found in meeting invites: " + found.map(p => personDisplayName(p) + " (" + p.email + ")").join(", ") + "."));
+    const rows = el("div", "rem-list"), done = new Set();
+    const draft = x => { const d = reminderDoc(x.p, x.items); downloadEml(d.subject, d.html, d.text, x.p.email || ""); markChased(x.items); done.add(x.p.id); paint(); };
+    function paint() {
+      rows.innerHTML = "";
+      list.forEach(x => {
+        const r = el("div", "rem-row"), late = x.items.filter(i => i.late).length;
+        const n = el("button", "linkish rem-name", personDisplayName(x.p)); n.type = "button"; n.title = "Open their page"; n.onclick = () => { closeModal(); openObject(x.p.id); };
+        const mail = el("span", x.p.email ? "rem-mail" : "rem-mail rem-missing", x.p.email || "⚠ no email address: add it on their page");
+        const what = el("span", "rem-what", (late ? late + " late" : "") + (late && x.items.length > late ? ", " : "") + (x.items.length > late ? (x.items.length - late) + " due this week" : ""));
+        const b = el("button", "btn-inline", done.has(x.p.id) ? "✓ Draft ready" : "✉ Draft"); b.type = "button"; b.onclick = () => draft(x);
+        r.append(n, mail, what, b); rows.appendChild(r);
+      });
+    }
+    paint(); wrap.appendChild(rows);
+    const missing = list.filter(x => !x.p.email).length;
+    if (missing) wrap.appendChild(el("div", "meet-note", missing + " without an email address: their draft has no recipient (add the address on their page, it's kept for next time)."));
+    const dayRow = el("label", "meet-check"), daySel = el("select", "field-input");
+    ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"].forEach((d, i) => { const o = el("option", null, d); o.value = String(i + 1); daySel.appendChild(o); });
+    daySel.value = String(st.day || 1); daySel.style.width = "auto"; daySel.onchange = () => { st.day = +daySel.value; saveNow(); updateRadarBtn(); };
+    dayRow.append(document.createTextNode("Chase day (the Radar reminds you): "), daySel); wrap.appendChild(dayRow);
+    const acts = el("div", "modal-actions"), close = el("button", null, "Close"), all = el("button", "primary", "✉ Prepare all drafts");
+    close.type = all.type = "button"; close.onclick = closeModal; all.disabled = !list.length;
+    all.onclick = async () => { for (const x of list) { if (!done.has(x.p.id)) { draft(x); await new Promise(r => setTimeout(r, 400)); } } }; // Chrome asks once to allow several downloads
+    acts.append(close, all); wrap.appendChild(acts);
+    box.onkeydown = e => { if (e.key === "Escape") { e.preventDefault(); closeModal(); } };
+  }
+  // A person's address, on their page (filled from invites when found).
+  function emailRow(person) {
+    const row = document.createElement("div"); row.className = "aka-row";
+    row.innerHTML = '<span class="meet-label">Email</span>';
+    const inp = document.createElement("input"); inp.className = "em-who-add"; inp.type = "email"; inp.value = person.email || ""; inp.placeholder = "name@company.com (for reminders)";
+    inp.setAttribute("aria-label", "Email address"); inp.style.width = "260px";
+    inp.onchange = () => { const v = inp.value.trim(); if (v && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) { inp.setCustomValidity("Not an email address"); inp.reportValidity(); return; } inp.setCustomValidity("");
+      person.email = v || undefined; person.updatedAt = new Date().toISOString(); saveNow(); };
+    row.appendChild(inp);
+    return row;
+  }
+
   // ---------- weekly reports ----------
   // One page per project and week holds the points of all three weekly reports (client programme manager, contractor's
   // programme manager, project director). A point is written once; its kind, status and area decide where it shows, so
@@ -9565,6 +9673,7 @@
   // "Not a risk" on a kind with a threshold (pushes, days, growth) makes it stricter: how the Radar learns what matters.
   // db.radar = { me: personId, snoozed: { key: "YYYY-MM-DD" }, notRisk: { key: 1 }, dismissed: { kind: n }, strict: { kind: steps } }
   const RADAR_KINDS = [
+    ["remind", "Weekly reminders"], ["escalate", "Chased twice, still late"],
     ["push", "Pushed again and again"], ["owner", "Meeting actions without owner or date"], ["overdue", "Others' actions overdue"],
     ["nomeet", "Meetings without actions"], ["again", "Raised again, no task"], ["promise", "Promises not captured"],
     ["date", "Dates in notes, not on a task"], ["waiting", "Waiting too long"], ["quiet", "Quiet projects"], ["backlog", "Growing backlogs"], ["delegate", "Could be delegated"]];
@@ -9622,12 +9731,21 @@
     });
     // 3. others' actions overdue
     const lateBy = radarDays(L.overdue);
+    const chasedSince = radarDays(7), lastChase = t => (t.chased || [])[(t.chased || []).length - 1] || "";
     open.forEach(t => {
       const due = F.due && t.fields[F.due.id]; if (!due || due.slice(0, 10) > lateBy) return;
+      if (lastChase(t) >= chasedSince) return; // chased in the last 7 days: give them time
       const others = ownersOf(t, F).filter(p => p.id !== me); if (!others.length) return;
       const days = Math.round((new Date(today) - new Date(due.slice(0, 10))) / 864e5);
       add("overdue", "overdue:" + t.id, days + " days late", { task: t });
     });
+    // chased twice (or more) and still late: to escalate
+    open.forEach(t => { const due = F.due && t.fields[F.due.id], c = t.chased || [];
+      if (due && due.slice(0, 10) < today && c.length >= 2) add("escalate", "escalate:" + t.id + ":" + c.length, "chased " + c.length + " times, last " + c[c.length - 1].slice(8, 10) + "/" + c[c.length - 1].slice(5, 7), { task: t }); });
+    // the chase day: this week's reminders not prepared yet
+    const cs = chaseState(), wd = new Date().getDay() || 7, wk = isoWeek(new Date());
+    if (wd >= (cs.day || 1) && !cs.weeks[wk]) { const n = chaseList().length;
+      if (n) add("remind", "remind:" + wk, n + " people with actions late or due this week", { label: "Weekly reminders", act: [{ label: "✉ Prepare", title: "An Outlook draft for each of them", fn: showReminders }] }); }
     // 4. meetings (last 4 weeks) with notes but no action
     const since = radarDays(28);
     meetingPages().filter(p => pageDateKey(p).slice(0, 10) >= since && pageDateKey(p).slice(0, 10) <= today).forEach(p => {
@@ -9782,6 +9900,7 @@
       list.forEach(a => {
         const row = document.createElement("div"); row.className = "rd-item";
         if (a.task) row.innerHTML = taskChipHtmlBlock(a.task);
+        else if (!a.obj) row.appendChild(Object.assign(document.createElement("span"), { className: "rd-open", textContent: a.label || "" }));
         else {
           const b = document.createElement("button"); b.type = "button"; b.className = "rd-open"; b.dataset.side = a.obj.id;
           b.textContent = a.line ? "“" + (a.line.length > 140 ? a.line.slice(0, 140) + "…" : a.line) + "”" : a.obj.title;
