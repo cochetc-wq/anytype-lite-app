@@ -164,6 +164,8 @@
   .card { border-radius: 10px; background: var(--bg-card); box-shadow: var(--shadow-border); padding: 6px 10px; }
   .card.card-dragging { opacity: 0.45; }
   .card.card-drop { box-shadow: 0 -3px 0 var(--accent), var(--shadow-border); }
+  .card.card-merge { position: relative; box-shadow: 0 0 0 2px var(--accent); }
+  .card.card-merge::after { content: "Merge"; position: absolute; top: -9px; right: 10px; font-size: var(--fs-xs); background: var(--accent); color: #fff; border-radius: 6px; padding: 0 6px; }
   .ps-cards.card-drop { outline: 2px dashed color-mix(in srgb, var(--accent) 50%, transparent); outline-offset: 4px; border-radius: 10px; }
   .card-action > .task-inline { margin: 0; box-shadow: none; background: transparent; padding-left: 0; }
   .card-snippet { margin: 2px 0 2px 30px; font-size: var(--fs-xs); color: var(--text-dim); white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -898,7 +900,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.09.4"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.10"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -9341,11 +9343,39 @@
     if (moving.task && tsec.title) sectionFromHeading(moving.task, page, tsec.title); // a project's section of that name
     page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow();
   }
+  // Merges a card (block bi of section from) into block ti of section to; the result takes the target's place. A note
+  // into an action (either way round): the note's lines join the action's paragraph in its notes. Two notes: one note,
+  // the dragged text at the end. Two actions are never merged (that would delete a task).
+  function mergeCards(page, from, bi, to, ti) {
+    const p = splitPageSections(page.content), secOf = k => k === "pre" ? p.pre : p.sections[+k];
+    const fs = secOf(from), tsec = secOf(to); if (!fs || !tsec) return false;
+    const fb = cardBlocks(fs.lines), tb = fs === tsec ? fb : cardBlocks(tsec.lines), src = fb[bi], dst = tb[ti];
+    if (!src || !dst || src === dst || (src.task && dst.task)) return false;
+    const before = { content: page.content }, t = src.task || dst.task;
+    let merged;
+    if (t) {
+      const note = (src.task ? dst : src).lines, re = contextBlockRe(page), c = t.content || "", m = c.match(re);
+      before.task = [t, c, t.sectionId];
+      if (m) { const head = m[2].includes("\n") || m[2].endsWith(":") ? m[2] : m[2] + ":";
+        t.content = c.replace(m[2], () => head + note.map(l => "\n> " + l).join("")); }
+      else t.content = c.replace(/\s+$/, "") + (c.trim() ? "\n\n" : "") + contextBlock(page, { sec: tsec.title || null, body: note });
+      t.updatedAt = new Date().toISOString();
+      merged = { lines: ["- [[" + t.title + "]]"], task: t };
+      if (src.task && tsec.title) sectionFromHeading(t, page, tsec.title); // an action moved to another section
+    } else merged = { lines: dst.lines.concat(src.lines) };
+    tb[ti] = merged; fb.splice(fb.indexOf(src), 1);
+    fs.lines = blocksToLines(fb); if (fs !== tsec) tsec.lines = blocksToLines(tb);
+    page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow();
+    showUndoToast("Cards merged", () => { page.content = before.content; if (before.task) { before.task[0].content = before.task[1]; before.task[0].sectionId = before.task[2]; }
+      saveNow(); renderObjectView(page.id); });
+    return true;
+  }
   // A task's paragraph from this page (its "From [[page]]" block), for the card and the minutes.
   function cardParagraph(page, t) {
     const m = (t.content || "").match(contextBlockRe(page));
     return m ? m[2].split("\n").filter(l => l.startsWith("> ")).map(l => l.slice(2)) : [];
   }
+  let cardDrag = null; // the card being dragged ({ page, key, bi, task }), so a target can show "Merge" before the drop
   // The cards of a section, then its writing box.
   function cardsSectionEl(page, key, rerender, carried) {
     const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
@@ -9353,16 +9383,21 @@
     const blocks = sec ? cardBlocks(sec.lines) : [];
     const dragStart = (node, bi, task) => { node.draggable = true; node.addEventListener("dragstart", e => {
       e.stopPropagation(); e.dataTransfer.setData("text/x-card", JSON.stringify({ page: page.id, key: String(key), bi })); if (task) e.dataTransfer.setData("text/x-task", task.id);
-      e.dataTransfer.effectAllowed = "move"; node.classList.add("card-dragging"); });
-      node.addEventListener("dragend", () => node.classList.remove("card-dragging")); };
-    const dropOn = (node, bi) => { // a card dropped here goes before this one (bi undefined: at the end of the section)
-      node.addEventListener("dragover", e => { const t = e.dataTransfer.types; if (t.includes("text/x-card") || t.includes("text/x-task")) { e.preventDefault(); e.stopPropagation(); node.classList.add("card-drop"); } });
-      node.addEventListener("dragleave", e => { if (!node.contains(e.relatedTarget)) node.classList.remove("card-drop"); });
+      e.dataTransfer.effectAllowed = "move"; node.classList.add("card-dragging"); cardDrag = { page: page.id, key: String(key), bi, task: !!task }; });
+      node.addEventListener("dragend", () => { node.classList.remove("card-dragging"); cardDrag = null; }); };
+    // A card dropped here goes before this one (bi undefined: at the end of the section); on its lower half, it merges into it.
+    const canMerge = (bi, task) => bi !== undefined && cardDrag && cardDrag.page === page.id && !(cardDrag.key === String(key) && cardDrag.bi === bi) && !(cardDrag.task && task);
+    const dropOn = (node, bi, task) => {
+      const merging = e => { if (!canMerge(bi, task)) return false; const r = node.getBoundingClientRect(); return e.clientY > r.top + r.height / 2; };
+      node.addEventListener("dragover", e => { const t = e.dataTransfer.types; if (t.includes("text/x-card") || t.includes("text/x-task")) { e.preventDefault(); e.stopPropagation();
+        const mg = merging(e); node.classList.toggle("card-merge", mg); node.classList.toggle("card-drop", !mg); } });
+      node.addEventListener("dragleave", e => { if (!node.contains(e.relatedTarget)) node.classList.remove("card-drop", "card-merge"); });
       node.addEventListener("drop", e => {
-        node.classList.remove("card-drop"); const c = e.dataTransfer.getData("text/x-card"), tid = e.dataTransfer.getData("text/x-task");
+        const mg = merging(e); node.classList.remove("card-drop", "card-merge"); const c = e.dataTransfer.getData("text/x-card"), tid = e.dataTransfer.getData("text/x-task");
         if (!c && !tid) return; e.preventDefault(); e.stopPropagation();
         let src = null; try { src = c && JSON.parse(c); } catch (x) { src = null; }
-        if (src && src.page === page.id) moveCard(page, src.key, src.bi, String(key), bi);
+        if (src && src.page === page.id && mg) mergeCards(page, src.key, src.bi, String(key), bi);
+        else if (src && src.page === page.id) moveCard(page, src.key, src.bi, String(key), bi);
         else if (tid && db.objects[tid]) { movePageTask(page, db.objects[tid], String(key)); if (bi !== undefined) { const s2 = pageSection(page, key).sec, all = cardBlocks(s2.lines); moveCard(page, String(key), all.length - 1, String(key), bi); } }
         rerender();
       });
@@ -9372,7 +9407,7 @@
         const t = b.task, card = el("div", "card card-action" + (t.archived ? " done" : "")); card.innerHTML = taskChipHtmlBlock(t);
         const para = cardParagraph(page, t);
         if (para.length) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(para.slice(0, 2).join("\n"), "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
-        dragStart(card, bi, t); dropOn(card, bi); wrap.appendChild(card);
+        dragStart(card, bi, t); dropOn(card, bi, t); wrap.appendChild(card);
       } else {
         const card = el("div", "card card-note"), view = el("div", "card-text"); view.innerHTML = renderInline(b.lines.join("\n"), "cn:" + page.id + ":" + key + ":" + bi);
         const mk = el("button", "btn-inline card-mk", "Make it an action"); mk.type = "button"; mk.title = "Its first line becomes the action's title; the rest, its notes";
