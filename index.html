@@ -854,7 +854,6 @@
   <div class="footer">
     <div id="lastSaved">Not saved yet</div>
     <div id="autoBackupStatus" class="hint" style="margin-top:6px;"></div>
-    <div id="trackerStatus" class="hint" style="display:none"></div>
     <div id="todoistStatus" class="hint" style="display:none; cursor:pointer"></div>
     <div class="more-wrap">
       <div id="moreMenu" class="more-menu" role="menu">
@@ -863,7 +862,6 @@
         <button id="autoBackupBtn" role="menuitem">Set up auto-backup...</button>
         <button id="exportBtn" role="menuitem">Export backup (.json)</button>
         <button id="exportMdBtn" role="menuitem">Export Markdown to a folder…</button>
-        <button id="trackerBtn" role="menuitem">Share an action tracker…</button>
         <button id="importBtn" role="menuitem">Import backup (.json)</button>
         <button id="todoistBtn" role="menuitem">Import from Todoist…</button>
         <button id="onenoteBtn" role="menuitem">Import from OneNote…</button>
@@ -903,7 +901,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.11.3"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.11.4"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -978,6 +976,21 @@
     migrateTypes();
     ensureBuiltInTypes();
     if (firstRun) seedDemo();
+    // Action numbers: one counter, never going back (it continues the old shared tracker's numbers).
+    const topNo = Object.values(db.objects).reduce((m, o) => Math.max(m, o.actionNo || 0), 0);
+    db.nextActionNo = Math.max(db.nextActionNo || 1, (db.tracker && db.tracker.nextNo) || 1, topNo + 1);
+    delete db.tracker; actionsScan = "";
+  }
+  // Each open action linked on a meeting page gets a number for good (in the order the pages and their text came), so
+  // it keeps it in every meeting's minutes, on its cards and in action lists; search "#57" finds it. Only pages
+  // changed since the last save are read (all of them after loading data).
+  let actionsScan = "";
+  function numberMeetingActions() {
+    const since = actionsScan, pt = typeByName("Page"); actionsScan = new Date().toISOString(); if (!pt) return;
+    let open = false;
+    objectsOfType(pt.id).filter(p => !p.archived && (!since || (p.updatedAt || "") >= since)).sort((a, b) => String(pageDateKey(a)).localeCompare(String(pageDateKey(b))))
+      .forEach(p => tasksLinkedIn(p.content || "").forEach(t => { if (t.archived || t.actionNo) return; t.actionNo = db.nextActionNo++; if (currentView.kind === "object" && currentView.id === t.id) open = true; }));
+    if (open) setTimeout(showActionNo, 0);
   }
 
   function ensureType(name, color, fields) {
@@ -1107,6 +1120,7 @@
     clearTimeout(saveTimer); saveTimer = null; // nothing left pending
     db.lastSaved = new Date().toISOString();
     trackPushes(); // a due date moved later counts for the Radar
+    numberMeetingActions(); // an action written on a meeting gets its number
     const el = document.getElementById("lastSaved");
     // A failure stays visible in the footer (no pop-up: saves happen while typing) until a save succeeds.
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(db)); }
@@ -1114,7 +1128,6 @@
     el.classList.remove("save-failed");
     el.textContent = "Saved " + new Date(db.lastSaved).toLocaleTimeString();
     scheduleFolderSync(); // and, a moment later, to the data folder
-    scheduleTracker(); // and the shared tracker, if tracked tasks changed
     scheduleTodoist(); // and Todoist, if a task was ticked
     scheduleRadarCount(); // and the Radar's count
   }
@@ -2643,7 +2656,7 @@
       const t = r.task, due = taskField(t, "Due Date") || "", owners = taskOwners(t).map(o => nm(o)).join(", "), done = !!t.archived, title = nm(t.title), comment = nm(r.comment);
       const late = !done && due && due < today;
       html += "<tr>" +
-        '<td style="' + MAIL_TD + 'text-align:right;' + MAIL_DIM + '">' + (r.n || i + 1) + "</td>" +
+        '<td style="' + MAIL_TD + 'text-align:right;' + MAIL_DIM + '">' + (r.n !== undefined ? r.n : i + 1) + "</td>" +
         '<td style="' + MAIL_TD + (done ? "text-decoration:line-through;" + MAIL_DIM : "") + '">' + mailEsc(title) + "</td>" +
         '<td style="' + MAIL_TD + '">' + mailEsc(owners) + "</td>" +
         '<td style="' + MAIL_TD + "white-space:nowrap;" + (late ? "color:#b3403a;font-weight:600;" : "") + '">' + mailEsc(mailDate(due)) + "</td>" +
@@ -2651,7 +2664,7 @@
         (cols.project ? '<td style="' + MAIL_TD + '">' + mailEsc(relProject(t) || "") + "</td>" : "") +
         (cols.status ? '<td style="' + MAIL_TD + '">' + (done ? "Done" : late ? "Overdue" : "Open") + "</td>" : "") +
         (cols.comment ? '<td style="' + MAIL_TD + '">' + mailEsc(comment) + "</td>" : "") + "</tr>";
-      text.push((r.n || i + 1) + ". " + title + (owners ? " — " + owners : "") + (due ? " — due " + mailDate(due) : "") +
+      text.push((r.n !== undefined ? (r.n ? r.n + ". " : "- ") : i + 1 + ". ") + title + (owners ? " — " + owners : "") + (due ? " — due " + mailDate(due) : "") +
         (cols.section && r.section ? " [" + r.section + "]" : "") + (cols.status && done ? " (done)" : late ? " (overdue)" : "") + (cols.comment && comment ? " — " + comment : ""));
     });
     return { html: html + "</table>", text: text.join("\n") };
@@ -2738,9 +2751,11 @@
     parsed.sections.forEach(s => sections.push({ title: s.title, sec: s, earlier: prevTasks.get(s.title.trim().toLowerCase()) || [] }));
     const rows = [], seen = new Set(), nm = opts.names ? fullNamer() : (x => x || "");
     let body = "", text = "";
-    // An action stays where it was written, numbered as in the table at the end: a line that is just the action reads
-    // "Action 3: title — owner, due dd/mm"; one inside a sentence reads "title (action 3)".
-    const numOf = new Map();
+    // An action stays where it was written, with its number (the same in every meeting) as in the table at the end: a line
+    // that is just the action reads "Action 57: title — owner, due dd/mm"; one inside a sentence reads "title (action 57)".
+    // An action without a number yet shows the one it will get when these minutes are sent (copied or downloaded).
+    const numOf = new Map(), prov = new Map(); let nextNo = db.nextActionNo || 1;
+    const noOf = t => t.actionNo || prov.get(t.id) || (prov.set(t.id, nextNo++), prov.get(t.id));
     const inlineActions = text => text.split("\n").map(line => {
       const owners = t => taskOwners(t).map(o => nm(o)).join(", "), due = t => taskField(t, "Due Date") || "";
       const only = line.match(/^(\s*(?:[-*]\s+)?)\[\[([^\]]+)\]\]\s*$/), ot = only && taskForLink(only[2]);
@@ -2754,9 +2769,9 @@
       const title = rawTitle && nm(rawTitle), written = new Set(tasksLinkedIn(sec.lines.join("\n")));
       const tasks = Array.from(new Set(tasksLinkedIn(sec.lines.join("\n")).concat(earlier)))
         .filter(t => !seen.has(t.id) && (!t.archived || (opts.closed && (t.doneAt || "") >= since)));
-      // Numbered in the order written (so the text reads 1, 2, 3…); actions carried over from earlier meetings come after, soonest due first.
+      // Listed in the order written; actions carried over from earlier meetings come after, soonest due first.
       const ordered = tasks.filter(t => written.has(t)).sort((x, y) => [...written].indexOf(x) - [...written].indexOf(y)).concat(sortForActions(tasks.filter(t => !written.has(t))));
-      const nums = ordered.map(t => { seen.add(t.id); rows.push({ task: t, section: rawTitle ? title : "General", n: rows.length + 1, comment: sessionComments(t) }); numOf.set(t.id, rows.length); return rows.length; });
+      const nums = ordered.map(t => { seen.add(t.id); rows.push({ task: t, section: rawTitle ? title : "General", n: noOf(t), comment: sessionComments(t) }); numOf.set(t.id, noOf(t)); return noOf(t); });
       const notes = notesToMail(keepLines(inlineActions(sec.lines.join("\n")).split("\n")).map(nm)); // actions in place; initials → full names
       const also = tasks.filter(t => !written.has(t)).map(t => numOf.get(t.id)).sort((a, b) => a - b); // carried over: not in this meeting's text
       if (!notes.html && !nums.length) return;
@@ -2776,7 +2791,7 @@
   function actionsDoc(name, tasks, includeDone, names) {
     const list = sortForActions(tasks.filter(t => includeDone || !t.archived));
     const multiProject = new Set(list.map(relProject).filter(Boolean)).size > 1;
-    const table = actionsTable(list.map(task => ({ task })), { project: multiProject, status: includeDone, names });
+    const table = actionsTable(list.map(task => ({ task, n: task.actionNo || "" })), { project: multiProject, status: includeDone, names });
     const meta = list.length + (list.length === 1 ? " action" : " actions") + " · " + mailDate(new Date().toISOString());
     return {
       html: '<div style="' + MAIL_FONT + '"><h2 style="font-size:20px;margin:0 0 2px;">Actions — ' + mailEsc(name) + '</h2><p style="margin:0 0 10px;' + MAIL_DIM + '">' + meta + "</p>" +
@@ -2793,8 +2808,9 @@
       toggles: [{ key: "closed", label: "Include actions closed since the last meeting", value: true }, { key: "lastWeek", label: 'Include "Last week" notes', value: false },
         { key: "names", label: "Full names (from each person's “Also written”)", value: true }],
       build: o => minutesFor(page, o),
-      // Sent (copied or downloaded): each action keeps its number in these minutes, shown on its card on this page.
-      onSent: doc => { doc.numbers.forEach(([t, n]) => { (t.minutesNo = t.minutesNo || {})[page.id] = n; }); saveNow(); if (currentView.kind === "object" && currentView.id === page.id) renderObjectView(page.id); } });
+      // Sent (copied or downloaded): an action that had no number yet keeps the one these minutes gave it.
+      onSent: doc => { let got = false; doc.numbers.forEach(([t, n]) => { if (t.actionNo) return; t.actionNo = n; db.nextActionNo = Math.max(db.nextActionNo || 1, n + 1); got = true; });
+        if (!got) return; saveNow(); if (currentView.kind === "object" && currentView.id === page.id) renderObjectView(page.id); } });
   }
   function exportButton(label, onClick) {
     const b = document.createElement("button"); b.type = "button"; b.className = "export-btn";
@@ -3480,7 +3496,7 @@
         else if ((!personId || !project.length) && projectId) project = [projectId];
       }
       want_.tdTags.filter(t => !(base.tdTags || []).includes(t)).forEach(t => { if (!tags.includes(t)) tags.push(t); }); // label added in Todoist
-      (base.tdTags || []).filter(t => !want_.tdTags.includes(t) && !(db.tracker && db.tracker.tagId === t)).forEach(t => { tags = tags.filter(x => x !== t); }); // label removed there (never the shared tracker's tag)
+      (base.tdTags || []).filter(t => !want_.tdTags.includes(t)).forEach(t => { tags = tags.filter(x => x !== t); }); // label removed there
       // Its section: moved between sections in Todoist (and not here) follows; before sections, base.sec is unset = none.
       const curSec = sectionOf(o), curSecTd = (curSec && curSec.todoist && curSec.todoist.id) || null;
       let secCh = false;
@@ -3878,7 +3894,7 @@
     }
   }
   // After the sections migration: the tag each synced section used to be is removed once nothing open uses it (no open
-  // task, no page, no [[link]] in notes), and never the shared tracker's tag. Completed tasks lose it too. Each section is
+  // task, no page, no [[link]] in notes). Completed tasks lose it too. Each section is
   // checked once (db.todoistSync.secTagsDone), so a tag you make again later with the same name stays.
   function tdCleanSectionTags() {
     const tagT = typeByName("Tags"), s = db.todoistSync; if (!tagT || !s || !s.sectionsOk) return 0;
@@ -3888,7 +3904,7 @@
       done.add(sec.todoist.id);
       const tag = [sec.todoist.first, sec.todoist.name, sec.name].map(tdTagName).filter(Boolean) // its name when it came from Todoist, then now
         .map(n => db.objects["tag_" + n.replace(/[^\p{L}\p{N}_-]/gu, "")] || objectsOfType(tagT.id).find(o => o.title.trim().toLowerCase() === n.toLowerCase())).find(Boolean);
-      if (!tag || kindOf(tag) !== "Tags" || (db.tracker && db.tracker.tagId === tag.id)) return;
+      if (!tag || kindOf(tag) !== "Tags") return;
       const refs = [], link = "[[" + tag.title.trim().toLowerCase() + "]]";
       Object.values(db.objects).forEach(o => {
         if (o === tag) return;
@@ -5178,7 +5194,7 @@
     const list = document.getElementById("typeList");
     list.innerHTML = "";
     const f = (filter || "").toLowerCase().trim();
-    const no = /^#?\d+$/.test(f) ? +f.replace("#", "") : 0; // "#57" (or "57") also finds action 57 of the shared tracker
+    const no = /^#?\d+$/.test(f) ? +f.replace("#", "") : 0; // "#57" (or "57") also finds action 57
     const matches = o => !f || o.title.toLowerCase().includes(f) || (o.content || "").toLowerCase().includes(f) || (no > 0 && o.actionNo === no);
     const add = g => { if (g) list.appendChild(g); };
     if (f) { // searching: open every match on the main screen (to edit several at once)
@@ -5756,7 +5772,7 @@
     const spacer = header.classList.contains("page-hdr") && header.querySelector(".hdr-spacer");
     if (spacer) { const right = document.createElement("div"); right.className = "hdr-right"; while (spacer.nextSibling) right.appendChild(spacer.nextSibling); spacer.replaceWith(right); }
     el.appendChild(header);
-    if (type.name === "Tasks") showActionNo(); // its number in the shared action tracker
+    if (type.name === "Tasks") showActionNo(); // its action number
     attachTitleProjectTrigger(titleInput, obj, type);
     if (type.name === "Page" && titleInput.parentElement !== header) titleInput.parentElement.style.flex = "0 1 auto"; // sized to the title
 
@@ -7666,7 +7682,7 @@
     });
     const relink = s => (s || "").replace(/\[\[([^\]]+)\]\]/g, (m, n) => rename.has(n) ? "[[" + rename.get(n) + "]]" : m);
     const used = new Set(Object.values(db.objects).map(o => o.actionNo).filter(Boolean));
-    let top = Math.max(0, (db.tracker && db.tracker.nextNo || 1) - 1, ...used, ...adding.map(o => o.actionNo || 0));
+    let top = Math.max(0, (db.nextActionNo || 1) - 1, ...used, ...adding.map(o => o.actionNo || 0));
     const renumbered = [];
     adding.forEach(o => {
       const t = inc.types[o.typeId], fields = {};
@@ -7682,7 +7698,7 @@
       if (n === "Projects" && Array.isArray(db.projectOrder)) db.projectOrder.push(obj.id);
       if (n === "Areas" && Array.isArray(db.areaOrder)) db.areaOrder.push(obj.id);
     });
-    if (used.size) { if (!db.tracker) db.tracker = { tagId: null, nextNo: 1 }; db.tracker.nextNo = Math.max(db.tracker.nextNo || 1, top + 1); }
+    if (used.size) db.nextActionNo = Math.max(db.nextActionNo || 1, top + 1);
     return { added: adding.length, renamed: [...rename.keys()].filter(k => !plan.dupes.some(d => d.useMine && d.inc.title === k)).length, renumbered };
   }
   function showMergeDialog(inc, fileName) {
@@ -7987,7 +8003,6 @@
   async function resumeSync() {
     if (!sync.handle) return chooseDataFolder();
     const asked = sync.handle.requestPermission({ mode: "readwrite" }).catch(() => "denied"); // the data folder first: it matters most
-    if (tracker.state === "paused") resumeTracker(); // the tracker folder needs the same OK: asked in the same click (if the browser allows two)
     const p = await asked;
     if (p === "granted") { setSync("ok"); folderSync(); } else setSync("paused");
   }
@@ -8022,20 +8037,7 @@
     catch (e) { showDialog({ heading: "Export failed", text: e.message, cancelLabel: null }); }
   }
 
-  // ---------- shared action tracker ----------
-  // Tasks carrying one chosen tag are published as "Action tracker.xlsx" into a folder you pick (a SharePoint folder
-  // synced to this PC; colleagues open it in Excel, ideally with view-only access). Two sheets, Open and Closed, with
-  // the action, owner, due date, project and meeting only: never notes. Each task gets an action number the first time
-  // it is published, kept for good (db.tracker.nextNo never goes back). Written only when the content changed, and at
-  // most every 10 minutes: each write is a new version in SharePoint's history. Button "Publish now" skips the wait.
-  const TRACKER_FILE = "Action tracker.xlsx", TRACKER_GAP = 10 * 60 * 1000, TRACKER_MIN_WAIT = 60 * 1000;
-  // state: off (not set up) | paused (permission needed) | ok | error | notag (its tag was deleted)
-  const tracker = { handle: null, state: "off", msg: "", timer: null, running: false, at: 0, next: 0, hash: null };
-  function trackerTag() { return db.tracker && db.tracker.tagId ? db.objects[db.tracker.tagId] || null : null; }
-  function trackerTasks(tag) {
-    const tt = typeByName("Tasks"), tagsF = tt && tt.fields.find(f => f.kind === "tags");
-    return tagsF ? objectsOfType(tt.id).filter(o => Array.isArray(o.fields[tagsF.id]) && o.fields[tagsF.id].includes(tag.id)) : [];
-  }
+  // ---------- Excel files (.xlsx) ----------
   // Task id -> title of the earliest meeting page that links it (where the action was raised).
   function trackerMeetings() {
     const tt = typeByName("Tasks"), pt = typeByName("Page"), byTitle = new Map(), m = new Map();
@@ -8046,30 +8048,6 @@
     return m;
   }
   const xlDate = ymd => { const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(ymd || ""); return m ? (Date.UTC(+m[1], m[2] - 1, +m[3]) - Date.UTC(1899, 11, 30)) / 864e5 : ""; };
-  // The sheets' rows as cells { v, s } (s = style index, see trackerStyles). number = true gives new tasks their action number.
-  function trackerRows(number) {
-    const tag = trackerTag(); if (!tag) return null;
-    const tasks = trackerTasks(tag);
-    let numbered = false;
-    if (number) {
-      const top = tasks.reduce((mx, t) => Math.max(mx, t.actionNo || 0), 0);
-      if (!(db.tracker.nextNo > top)) db.tracker.nextNo = top + 1; // e.g. after loading an older backup
-      tasks.filter(t => !t.actionNo).sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || "")).forEach(t => { t.actionNo = db.tracker.nextNo++; numbered = true; });
-    }
-    const meet = trackerMeetings(), today = fmtDate(new Date());
-    const common = t => [{ v: t.actionNo || "", s: 7 }, { v: t.title, s: 6 }, { v: taskOwners(t).join(", "), s: 6 }];
-    const open = sortForActions(tasks.filter(t => !t.archived)).map(t => {
-      const due = (taskField(t, "Due Date") || "").slice(0, 10), late = !!due && due < today;
-      return common(t).concat({ v: xlDate(due), s: late ? 4 : 3 }, { v: late ? "Overdue" : "Open", s: late ? 5 : 0 }, { v: relProject(t) || "", s: 6 }, { v: meet.get(t.id) || "", s: 6 });
-    });
-    const closedAt = t => t.doneAt || t.updatedAt || "";
-    const closed = tasks.filter(t => t.archived).sort((a, b) => closedAt(b).localeCompare(closedAt(a))).map(t =>
-      common(t).concat({ v: xlDate((taskField(t, "Due Date") || "").slice(0, 10)), s: 3 }, { v: closedAt(t) ? xlDate(fmtDate(new Date(closedAt(t)))) : "", s: 3 },
-        { v: relProject(t) || "", s: 6 }, { v: meet.get(t.id) || "", s: 6 }));
-    return { tag, open, closed, numbered };
-  }
-  const trackerHashOf = r => strHash(JSON.stringify([r.tag.title, r.open, r.closed]));
-
   // ---- a minimal .xlsx: SpreadsheetML parts in a stored (uncompressed) zip ----
   const XL_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", XL_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
   const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
@@ -8091,7 +8069,7 @@
     return x + '</sheetData><autoFilter ref="A2:' + end + '"/></worksheet>';
   }
   // Styles: 0 plain (top-aligned), 1 title, 2 header, 3 date, 4 overdue date (red bold), 5 red bold text, 6 wrapped text, 7 left-aligned number.
-  const trackerStyles = XML_HEAD + '<styleSheet xmlns="' + XL_MAIN + '">' +
+  const xlStyles = XML_HEAD + '<styleSheet xmlns="' + XL_MAIN + '">' +
     '<fonts count="4"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="14"/><name val="Calibri"/><family val="2"/></font>' +
     '<font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FFC00000"/><name val="Calibri"/><family val="2"/></font></fonts>' +
     '<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF2CC"/><bgColor indexed="64"/></patternFill></fill></fills>' +
@@ -8108,15 +8086,6 @@
     '<xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>' + // 8: to edit (review file)
     '<xf numFmtId="14" fontId="0" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="top"/></xf>' + // 9: date to edit
     '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
-  function trackerXlsx(r) {
-    const when = new Date().toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-    const title = "Action tracker @" + r.tag.title + " · updated " + when + " · read-only copy"; // short: it must fit above the columns
-    const w = [7, 60, 22, 12], tail = [26, 34];
-    const sheets = [
-      ["Open", xlSheet(title, ["No.", "Action", "Owner", "Due date", "Status", "Project", "Meeting"], w.concat(10, tail), r.open, true), r.open.length],
-      ["Closed", xlSheet(title, ["No.", "Action", "Owner", "Due date", "Closed on", "Project", "Meeting"], w.concat(12, tail), r.closed, false), r.closed.length]];
-    return xlsxFile(sheets.map(x => x.concat("G")));
-  }
   // [[sheet name, sheet xml, row count, last column letter]] -> .xlsx Blob
   function xlsxFile(sheets) {
     const files = [
@@ -8130,7 +8099,7 @@
       ["xl/_rels/workbook.xml.rels", XML_HEAD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
         sheets.map((s, i) => '<Relationship Id="rId' + (i + 1) + '" Type="' + XL_REL + '/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join("") +
         '<Relationship Id="rId' + (sheets.length + 1) + '" Type="' + XL_REL + '/styles" Target="styles.xml"/></Relationships>'],
-      ["xl/styles.xml", trackerStyles]
+      ["xl/styles.xml", xlStyles]
     ].concat(sheets.map((s, i) => ["xl/worksheets/sheet" + (i + 1) + ".xml", s[1]]));
     return zipStored(files, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   }
@@ -8293,139 +8262,13 @@
   }
   const ddmm = d => d.slice(8, 10) + "/" + d.slice(5, 7);
 
-  // ---- publishing ----
-  // After each save: newly tagged tasks get their number at once (to quote it in the meeting); if the tracked content
-  // changed, it is published 10 minutes after the last write (at least 1 minute from now, so a title being typed goes out finished).
-  function scheduleTracker() {
-    if (!tracker.handle || tracker.running || (tracker.state !== "ok" && tracker.state !== "error")) return;
-    const r = trackerRows(true);
-    if (!r) return;
-    if (r.numbered) { saveDebounced(); showActionNo(); }
-    if (tracker.timer || trackerHashOf(r) === tracker.hash) return;
-    const wait = Math.max(TRACKER_MIN_WAIT, tracker.at + TRACKER_GAP - Date.now());
-    tracker.next = Date.now() + wait; tracker.timer = setTimeout(() => trackerPublish(false), wait);
-    renderTrackerStatus();
-  }
-  async function trackerPublish(force) {
-    clearTimeout(tracker.timer); tracker.timer = null; tracker.next = 0;
-    if (!tracker.handle || tracker.running) return;
-    tracker.running = true;
-    try {
-      if ((await tracker.handle.queryPermission({ mode: "readwrite" })) !== "granted") { setTracker("paused"); return; }
-      const r = trackerRows(true);
-      if (!r) { setTracker("notag"); return; }
-      if (r.numbered) saveNow(); // the new action numbers are part of your data
-      const hash = trackerHashOf(r);
-      if (force || hash !== tracker.hash) {
-        await fsWrite(tracker.handle, TRACKER_FILE, trackerXlsx(r));
-        tracker.hash = hash; tracker.at = Date.now();
-        idbSet("trackerHash", hash).catch(() => {});
-      }
-      setTracker("ok");
-    } catch (e) { console.error(e); tracker.msg = e.message || String(e); setTracker("error"); }
-    finally { tracker.running = false; }
-  }
-  function setTracker(state) { tracker.state = state; renderTrackerStatus(); }
   // "No. N" next to the open task's title (also added when the number arrives while the task is open).
   function showActionNo() {
     const o = currentView.kind === "object" && db.objects[currentView.id], header = document.querySelector("#objectView .obj-header");
     if (!o || !o.actionNo || !header || document.getElementById("actionNo")) return;
     const no = document.createElement("span"); no.id = "actionNo"; no.className = "created-date"; no.textContent = "No. " + o.actionNo;
-    no.title = "Action number in the shared tracker (search #" + o.actionNo + " to find it)";
+    no.title = "Action number, the same in every meeting's minutes (search #" + o.actionNo + " to find it)";
     const more = header.querySelector(".obj-more"); more ? header.insertBefore(no, more) : header.appendChild(no);
-  }
-  function renderTrackerStatus() {
-    const el = document.getElementById("trackerStatus");
-    if (!el) return;
-    const t = trackerTag(), name = tracker.handle ? "“" + tracker.handle.name + "”" : "";
-    const view = {
-      paused: ["warn", "⚠ Tracker updates to " + name + " are paused (the browser needs your OK again).", ["Resume", resumeTracker]],
-      error: ["warn", "⚠ Couldn't update the tracker in " + name + ": " + tracker.msg, ["Retry", () => trackerPublish(true)]],
-      notag: ["warn", "⚠ The tracker's tag was deleted: nothing is published.", ["Choose a tag…", showTrackerSetup]],
-      ok: ["", "✓ Tracker (@" + (t ? t.title : "") + ") in " + name + (tracker.at ? " · " + new Date(tracker.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "") +
-        (tracker.next ? " · changes go out at " + new Date(tracker.next).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""), tracker.next ? ["Publish now", () => trackerPublish(false)] : null]
-    }[tracker.state];
-    el.style.display = view ? "" : "none";
-    if (!view) return;
-    el.className = "sync-status" + (view[0] ? " " + view[0] : "");
-    el.textContent = view[1];
-    if (view[2]) { const b = document.createElement("button"); b.type = "button"; b.className = "linkish"; b.textContent = view[2][0]; b.onclick = view[2][1]; el.append(" ", b); }
-  }
-  async function resumeTracker() {
-    let p = "denied"; try { p = await tracker.handle.requestPermission({ mode: "readwrite" }); } catch (e) { /* stays paused */ }
-    if (p === "granted") { setTracker("ok"); trackerPublish(false); } else setTracker("paused");
-  }
-  async function bootTracker() {
-    if (!window.showDirectoryPicker || !db.tracker || !db.tracker.tagId) return; // a deleted tag is reported by trackerPublish
-    let h = null; try { h = await idbGet("trackerDir"); tracker.hash = (await idbGet("trackerHash")) || null; } catch (e) { /* not set up */ }
-    if (!h) return;
-    tracker.handle = h;
-    let p = "prompt"; try { p = await h.queryPermission({ mode: "readwrite" }); } catch (e) { /* treat as needing OK */ }
-    if (p === "granted") trackerPublish(false); else setTracker("paused");
-  }
-  // Settings: which tag, which folder; or stop. The file already in the folder is left as it is when you stop.
-  async function showTrackerSetup() {
-    if (!window.showDirectoryPicker) { showDialog({ heading: "Not available in this browser", text: "Writing files to a folder needs Chrome or Edge on desktop.", cancelLabel: null }); return; }
-    const overlay = document.getElementById("modalOverlay"), box = document.getElementById("modalBox");
-    overlay.style.display = "flex"; box.innerHTML = "";
-    const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
-    const wrap = el("div", "meet-wrap"); box.appendChild(wrap);
-    wrap.appendChild(el("div", "modal-heading", "Share an action tracker"));
-    wrap.appendChild(el("div", "meet-src", "Tasks with the tag below are published as “" + TRACKER_FILE + "” in a folder you choose, e.g. a SharePoint folder synced to this PC. Colleagues open it in Excel: an Open and a Closed sheet with the action number, action, owner, due date, project and meeting. Notes are never included. Changes go out at most every 10 minutes."));
-    const tagsT = typeByName("Tags"), tagNames = tagsT ? objectsOfType(tagsT.id).filter(o => !o.archived).map(o => o.title).sort((a, b) => a.localeCompare(b)) : [];
-    const grid = el("div", "meet-grid"), tagIn = el("input"), list = el("datalist");
-    list.id = "trackerTagList"; tagNames.forEach(n => { const o = el("option"); o.value = n; list.appendChild(o); });
-    tagIn.setAttribute("list", list.id); tagIn.value = trackerTag() ? trackerTag().title : "shared"; tagIn.placeholder = "shared";
-    let handle = tracker.handle;
-    const folderRow = el("div"), folderName = el("span", null, handle ? handle.name : "none chosen"), pick = el("button", null, "Choose…");
-    pick.type = "button"; folderRow.append(folderName, " ", pick);
-    grid.append(el("label", "meet-label", "Tag @"), tagIn, el("label", "meet-label", "Folder"), folderRow, list);
-    wrap.appendChild(grid);
-    const count = el("div", "meet-src"), note = el("div", "meet-note");
-    note.style.display = "none"; wrap.append(count, note);
-    const updateCount = () => {
-      const tag = tagsT && objectsOfType(tagsT.id).find(o => o.title.trim().toLowerCase() === tagIn.value.trim().toLowerCase());
-      const ts = tag ? trackerTasks(tag) : [], open = ts.filter(t => !t.archived).length;
-      count.textContent = tag ? ts.length + " task" + (ts.length === 1 ? "" : "s") + " tagged @" + tag.title + " (" + open + " open)." : "No task has this tag yet: type @" + (tagIn.value.trim() || "shared") + " on the tasks to share.";
-    };
-    tagIn.oninput = updateCount; updateCount();
-    wrap.appendChild(el("div", "meet-src", "Give colleagues view-only access to that folder: anything typed into the file is overwritten at the next update."));
-    pick.onclick = async () => {
-      let h; try { h = await window.showDirectoryPicker({ mode: "readwrite", id: "anytype-lite-tracker" }); } catch (e) { return; }
-      handle = h; folderName.textContent = h.name;
-      let same = false; try { same = !!sync.handle && await sync.handle.isSameEntry(h); } catch (e) { /* can't tell */ }
-      note.textContent = same ? "⚠ This is your data folder: anyone who can open it can read all your notes. A separate folder is safer." : "";
-      note.style.display = same ? "" : "none";
-    };
-    const actions = el("div", "modal-actions");
-    if (tracker.handle || trackerTag()) {
-      const stop = el("button", "danger", "Stop sharing"); stop.type = "button"; stop.style.marginRight = "auto";
-      stop.onclick = async () => {
-        db.tracker = { tagId: null, nextNo: (db.tracker && db.tracker.nextNo) || 1 }; // numbers are never reused
-        clearTimeout(tracker.timer); tracker.timer = null; tracker.next = 0; tracker.handle = null; tracker.hash = null;
-        await idbSet("trackerDir", null).catch(() => {}); saveNow(); setTracker("off"); closeModal();
-        showChoice("Tracker stopped", "“" + TRACKER_FILE + "” stays in the folder as it is now. Delete it there if colleagues should no longer see it.", [{ label: "OK", primary: true }]);
-      };
-      actions.appendChild(stop);
-    }
-    const cancel = el("button", null, "Cancel"), go = el("button", "primary", "Publish");
-    cancel.type = go.type = "button"; cancel.onclick = closeModal; actions.append(cancel, go); wrap.appendChild(actions);
-    box.onkeydown = e => { if (e.key === "Escape") { e.preventDefault(); closeModal(); } };
-    go.onclick = async () => {
-      const name = tagIn.value.trim().replace(/^@+/, "");
-      if (!name) { count.textContent = "Type the tag to share."; return; }
-      if (!handle) { count.textContent = "Choose the folder first."; return; }
-      const tagTypeId = ensureType("Tags", COLORS[7], []);
-      let tag = objectsOfType(tagTypeId).find(o => o.title.trim().toLowerCase() === name.toLowerCase());
-      if (!tag) { const id = uid(), now = new Date().toISOString(); tag = db.objects[id] = { id, typeId: tagTypeId, title: name, fields: {}, content: "", createdAt: now, updatedAt: now }; }
-      db.tracker = { tagId: tag.id, nextNo: (db.tracker && db.tracker.nextNo) || 1 };
-      if (handle !== tracker.handle) tracker.hash = null;
-      tracker.handle = handle; await idbSet("trackerDir", handle).catch(() => {});
-      saveNow(); renderSidebar(document.getElementById("searchBox").value); closeModal();
-      setTracker("ok"); await trackerPublish(true);
-      if (tracker.state === "ok") { const r = trackerRows(false); showChoice("Tracker published", r.open.length + " open and " + r.closed.length + " closed actions are in “" + handle.name + "/" + TRACKER_FILE + "”.\nFrom now on it follows your changes to tasks tagged @" + tag.title + ".", [{ label: "OK", primary: true }]); }
-    };
-    tagIn.focus();
   }
 
   // ---------- highlighting ----------
@@ -9402,10 +9245,10 @@
     page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow(); renderObjectView(page.id);
     showUndoToast("Sorted by " + (mode === "due" ? "due date" : "priority"), () => { page.content = before; saveNow(); renderObjectView(page.id); });
   }
-  // The action's number in this meeting's minutes, once they were sent (copied or downloaded): "Action 3" on its card.
-  function cardNumber(card, page, t) {
-    const n = (t.minutesNo || {})[page.id], title = card.querySelector(".ti-title"); if (!n || !title) return;
-    const b = document.createElement("span"); b.className = "card-no"; b.textContent = n; b.title = "Action " + n + " in the minutes of this meeting"; title.before(b);
+  // The action's number (the same in every meeting's minutes) on its card.
+  function cardNumber(card, t) {
+    const n = t.actionNo, title = card.querySelector(".ti-title"); if (!n || !title) return;
+    const b = document.createElement("span"); b.className = "card-no"; b.textContent = n; b.title = "Action " + n + " (search #" + n + " to find it)"; title.before(b);
   }
   // A task card's preview: the first line of its notes that says something (not a "From [[page]]" header).
   const notesPreview = t => ((t.content || "").split("\n").map(l => l.replace(/^>\s?/, "").trim()).find(l => l && !/^From \[\[[^\]]+\]\]/.test(l)) || "");
@@ -9453,7 +9296,7 @@
     };
     blocks.forEach((b, bi) => {
       if (b.task) {
-        const t = b.task, card = el("div", "card card-action" + (t.archived ? " done" : "")); card.innerHTML = taskChipHtmlBlock(t); cardNumber(card, page, t);
+        const t = b.task, card = el("div", "card card-action" + (t.archived ? " done" : "")); card.innerHTML = taskChipHtmlBlock(t); cardNumber(card, t);
         const para = cardParagraph(page, t), pv = para.length ? null : notesPreview(t);
         if (pv) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(pv, "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
         if (para.length) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(para.slice(0, 2).join("\n"), "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
@@ -9480,7 +9323,7 @@
       }
     });
     (carried || []).forEach(t => { // open actions from earlier meetings' section of the same name
-      const card = el("div", "card card-action card-carried"); card.innerHTML = taskChipHtmlBlock(t); cardNumber(card, page, t);
+      const card = el("div", "card card-action card-carried"); card.innerHTML = taskChipHtmlBlock(t); cardNumber(card, t);
       card.title = "An open action from an earlier meeting"; const pv = notesPreview(t);
       if (pv) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(pv, "cc:" + page.id + ":" + t.id); card.appendChild(sn); }
       card.draggable = true; card.addEventListener("dragstart", e => { e.dataTransfer.setData("text/x-task", t.id); e.dataTransfer.effectAllowed = "move"; });
@@ -10485,9 +10328,6 @@
       "_Screenshots can be pasted here (Ctrl+V). Keep names and confidential details out._\n\n---\nVersion " + APP_VERSION + " · " + browserInfo();
     window.open(FEEDBACK_URL + "?body=" + encodeURIComponent(body), "_blank", "noopener");
   };
-  document.getElementById("trackerBtn").innerHTML = ico("upload") + "<span>Share an action tracker…</span>";
-  document.getElementById("trackerBtn").title = "Publish the tasks of one tag as an Excel file in a shared (SharePoint) folder, for colleagues to read.";
-  document.getElementById("trackerBtn").onclick = showTrackerSetup;
   // "Show more options" menu: closes on outside click, Escape, or choosing an item; arrow keys move between items.
   const moreBtn = document.getElementById("moreBtn"), moreMenu = document.getElementById("moreMenu");
   moreBtn.innerHTML = ico("more") + "<span>Show more options</span>";
@@ -10566,7 +10406,6 @@
   window.addEventListener("beforeunload", () => { if (saveTimer) saveNow(); });
   window.addEventListener("pagehide", () => { if (saveTimer) saveNow(); });
   bootSync();
-  bootTracker();
   bootTodoist();
   updateTopicsBtn();
   aiBoot();
