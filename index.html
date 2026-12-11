@@ -545,6 +545,7 @@
   .content-h3 { font-size: var(--fs-md); margin: 10px 0 4px; color: var(--text-dim); }
   .content-hr { display: block; height: 1px; background: var(--border); margin: 16px 0; }
   .content-quote { display: block; padding: 2px 0 2px 12px; border-left: 3px solid var(--border); color: var(--text-dim); font-style: italic; margin: 4px 0; }
+  .content-quote + .content-quote { margin-top: -4px; } /* a quoted paragraph: one bar */
   .content-li { display: block; padding-left: 18px; position: relative; }
   .content-li::before { content: "•"; position: absolute; left: 3px; color: var(--text-dim); }
   .lw-toggle { display: flex !important; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
@@ -905,7 +906,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.11.5"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.11.6"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -4781,7 +4782,9 @@
       }
       out.push(renderOneLine(line));
     }
-    return out.join("\n");
+    // A quote or list line is a block: the line break after it goes inside it, where it adds no empty line (the break
+    // stays in the text, so a click still finds its line).
+    return out.map((h, i) => i === out.length - 1 ? h : /^<span class="content-(quote|li)"/.test(h) ? h.replace(/<\/span>$/, "\n</span>") : h + "\n").join("");
   }
 
   // ---------- sidebar ----------
