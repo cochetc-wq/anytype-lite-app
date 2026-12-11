@@ -900,7 +900,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.10"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.11"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -1516,9 +1516,18 @@
     if (proj && (proj.sections || []).length) {
       const l = document.createElement("label"); l.className = "ti-detail-sec"; l.textContent = "Section ";
       const sel = document.createElement("select"); sel.className = "field-input";
-      [["", "No section"]].concat(proj.sections.map(x => [x.id, x.name])).forEach(([v, n]) => { const o = document.createElement("option"); o.value = v; o.textContent = n; sel.appendChild(o); });
+      [["", "No section"]].concat(proj.sections.map(x => [x.id, x.name]), [["__new", "+ New section…"]]).forEach(([v, n]) => { const o = document.createElement("option"); o.value = v; o.textContent = n; sel.appendChild(o); });
       sel.value = (sectionOf(task) || {}).id || "";
-      sel.onchange = () => { if (sel.value) task.sectionId = sel.value; else delete task.sectionId; task.updatedAt = new Date().toISOString(); saveNow(); if (currentView.kind === "object") renderObjectView(currentView.id); };
+      const put = id => { if (id) task.sectionId = id; else delete task.sectionId; task.updatedAt = new Date().toISOString(); saveNow(); if (currentView.kind === "object") renderObjectView(currentView.id); };
+      sel.onchange = () => {
+        if (sel.value !== "__new") { put(sel.value); return; }
+        sel.value = (sectionOf(task) || {}).id || ""; // until a name is given
+        showDialog({ heading: "New section in " + proj.title.trim(), text: "Name:", value: "", okLabel: "Add", onOk: v => {
+          const name = (v || "").trim(); if (!name) return;
+          let sec = proj.sections.find(x => x.name.trim().toLowerCase() === name.toLowerCase());
+          if (!sec) { sec = { id: "sec_" + uid(), name, notes: "", sort: "priority" }; proj.sections.push(sec); proj.updatedAt = new Date().toISOString(); }
+          put(sec.id); } });
+      };
       l.appendChild(sel); acts.appendChild(l);
     }
     const rbox = chip && chip.closest(".review-box");
@@ -1533,14 +1542,20 @@
     const pRow = chip && !rbox && chip.closest(".page-section, .sp-group"), pg = pRow && currentView.kind === "object" && db.objects[currentView.id];
     if (pg && db.types[pg.typeId] && db.types[pg.typeId].name === "Page" && pRow.dataset.psec !== undefined) {
       const secs = splitPageSections(pg.content).sections;
-      if (secs.length) {
-        const l = document.createElement("label"); l.className = "ti-detail-sec"; l.textContent = "Page section ";
-        const sel = document.createElement("select"); sel.className = "field-input";
-        [["pre", "Top (no section)"]].concat(secs.map((x, i) => [String(i), x.title.trim()])).forEach(([v, n]) => { const o = document.createElement("option"); o.value = v; o.textContent = n; sel.appendChild(o); });
-        sel.value = pRow.dataset.psec;
-        sel.onchange = () => movePageTask(pg, task, sel.value, () => renderObjectView(pg.id));
-        l.appendChild(sel); acts.appendChild(l);
-      }
+      const l = document.createElement("label"); l.className = "ti-detail-sec"; l.textContent = "Page section ";
+      const sel = document.createElement("select"); sel.className = "field-input";
+      [["pre", "Top (no section)"]].concat(secs.map((x, i) => [String(i), x.title.trim()]), [["__new", "+ New section…"]]).forEach(([v, n]) => { const o = document.createElement("option"); o.value = v; o.textContent = n; sel.appendChild(o); });
+      sel.value = pRow.dataset.psec;
+      sel.onchange = () => {
+        if (sel.value !== "__new") { movePageTask(pg, task, sel.value, () => renderObjectView(pg.id)); return; }
+        sel.value = pRow.dataset.psec; // until a name is given
+        showDialog({ heading: "New section on this page", text: "Name:", value: "", okLabel: "Add", onOk: v => {
+          const name = (v || "").trim(); if (!name) return;
+          const p = splitPageSections(pg.content); let i = p.sections.findIndex(x => x.title.trim().toLowerCase() === name.toLowerCase()); // a section of that name: just move there
+          if (i < 0) { p.sections.push({ title: name, lines: [""] }); i = p.sections.length - 1; pg.content = joinPageSections(p); }
+          movePageTask(pg, task, String(i), () => { renderObjectView(pg.id); renderSidebar(document.getElementById("searchBox").value); }); } });
+      };
+      l.appendChild(sel); acts.appendChild(l);
     }
     const linkTo = document.createElement("button"); linkTo.type = "button"; linkTo.className = "btn-inline"; linkTo.textContent = "Link to…";
     linkTo.title = "Link a page or another task to this one (a “Related: [[…]]” line in its notes)";
