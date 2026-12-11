@@ -164,6 +164,9 @@
   .card { border-radius: 10px; background: var(--bg-card); box-shadow: var(--shadow-border); padding: 6px 10px; }
   .card.card-dragging { opacity: 0.45; }
   .card.card-drop { box-shadow: 0 -3px 0 var(--accent), var(--shadow-border); }
+  .card-no { flex: none; min-width: 20px; height: 18px; padding: 0 5px; margin-right: 6px; border-radius: 9px; background: var(--accent-dim); color: var(--accent); font-size: var(--fs-2xs); font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+  .card-sort { align-self: flex-end; align-items: center; margin-bottom: -2px; }
+  .card-sort-l { font-size: var(--fs-2xs); color: var(--text-dim); }
   .card.card-merge { position: relative; box-shadow: 0 0 0 2px var(--accent); }
   .card.card-merge::after { content: "Merge"; position: absolute; top: -9px; right: 10px; font-size: var(--fs-xs); background: var(--accent); color: #fff; border-radius: 6px; padding: 0 6px; }
   .ps-cards.card-drop { outline: 2px dashed color-mix(in srgb, var(--accent) 50%, transparent); outline-offset: 4px; border-radius: 10px; }
@@ -900,7 +903,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.11.2"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.11.3"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -2768,7 +2771,7 @@
       (meta ? '<p style="margin:0 0 6px;' + MAIL_DIM + '">' + mailEsc(meta) + "</p>" : "") + body +
       (table ? '<h3 style="font-size:16px;margin:22px 0 8px;padding-bottom:3px;border-bottom:1px solid #e8e3da;">Actions</h3>' + table.html : "") + "</div>";
     const txt = "MINUTES — " + page.title + (meta ? "\n" + meta : "") + "\n" + text + (table ? "\nACTIONS\n" + table.text + "\n" : "");
-    return { html, text: txt };
+    return { html, text: txt, numbers: rows.map(r => [r.task, r.n]) };
   }
   function actionsDoc(name, tasks, includeDone, names) {
     const list = sortForActions(tasks.filter(t => includeDone || !t.archived));
@@ -2789,7 +2792,9 @@
     showExportDialog({ heading: "Minutes — " + page.title, subject: "Minutes — " + page.title,
       toggles: [{ key: "closed", label: "Include actions closed since the last meeting", value: true }, { key: "lastWeek", label: 'Include "Last week" notes', value: false },
         { key: "names", label: "Full names (from each person's “Also written”)", value: true }],
-      build: o => minutesFor(page, o) });
+      build: o => minutesFor(page, o),
+      // Sent (copied or downloaded): each action keeps its number in these minutes, shown on its card on this page.
+      onSent: doc => { doc.numbers.forEach(([t, n]) => { (t.minutesNo = t.minutesNo || {})[page.id] = n; }); saveNow(); if (currentView.kind === "object" && currentView.id === page.id) renderObjectView(page.id); } });
   }
   function exportButton(label, onClick) {
     const b = document.createElement("button"); b.type = "button"; b.className = "export-btn";
@@ -2844,9 +2849,9 @@
     const close = document.createElement("button"); close.type = "button"; close.textContent = "Close"; close.onclick = closeModal;
     const eml = document.createElement("button"); eml.type = "button"; eml.textContent = "Download .eml";
     eml.title = "An email draft: opens in Outlook with this content, ready to address and send";
-    eml.onclick = () => { downloadEml(o.subject, doc.html, doc.text); status.textContent = "Draft downloaded — open the .eml file."; };
+    eml.onclick = () => { downloadEml(o.subject, doc.html, doc.text); status.textContent = "Draft downloaded — open the .eml file."; if (o.onSent) o.onSent(doc); };
     const copy = document.createElement("button"); copy.type = "button"; copy.className = "primary"; copy.textContent = "Copy for email";
-    copy.onclick = async () => { status.textContent = (await copyForEmail(doc.html, doc.text, preview)) ? "Copied — paste into your email." : "Couldn't copy: select the preview and press Ctrl+C."; };
+    copy.onclick = async () => { const ok = await copyForEmail(doc.html, doc.text, preview); status.textContent = ok ? "Copied — paste into your email." : "Couldn't copy: select the preview and press Ctrl+C."; if (ok && o.onSent) o.onSent(doc); };
     actions.append(status, close, eml, copy);
     wrap.append(h, bar, preview, actions);
     box.appendChild(wrap);
@@ -9385,6 +9390,23 @@
       saveNow(); renderObjectView(page.id); });
     return true;
   }
+  // Sorts a section's action cards once (mode "priority" or "due"); note cards keep their places, done actions go last.
+  function sortCards(page, key, mode) {
+    const p = splitPageSections(page.content), sec = key === "pre" ? p.pre : p.sections[+key]; if (!sec) return;
+    const F = taskFields(), prioF = F.t.fields.find(f => f.name === "Priority"), blocks = cardBlocks(sec.lines);
+    const acts = blocks.filter(b => b.task), cmp = mode === "due" ? compareTasks : compareTasksByPriority;
+    const sorted = acts.slice().sort((a, b) => (a.task.archived ? 1 : 0) - (b.task.archived ? 1 : 0) || cmp(a.task, b.task, F.due, prioF));
+    if (sorted.every((b, i) => b === acts[i])) return; // already in that order
+    const before = page.content; let i = 0;
+    sec.lines = blocksToLines(blocks.map(b => b.task ? sorted[i++] : b));
+    page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow(); renderObjectView(page.id);
+    showUndoToast("Sorted by " + (mode === "due" ? "due date" : "priority"), () => { page.content = before; saveNow(); renderObjectView(page.id); });
+  }
+  // The action's number in this meeting's minutes, once they were sent (copied or downloaded): "Action 3" on its card.
+  function cardNumber(card, page, t) {
+    const n = (t.minutesNo || {})[page.id], title = card.querySelector(".ti-title"); if (!n || !title) return;
+    const b = document.createElement("span"); b.className = "card-no"; b.textContent = n; b.title = "Action " + n + " in the minutes of this meeting"; title.before(b);
+  }
   // A task card's preview: the first line of its notes that says something (not a "From [[page]]" header).
   const notesPreview = t => ((t.content || "").split("\n").map(l => l.replace(/^>\s?/, "").trim()).find(l => l && !/^From \[\[[^\]]+\]\]/.test(l)) || "");
   // A task's paragraph from this page (its "From [[page]]" block), for the card and the minutes.
@@ -9398,6 +9420,13 @@
     const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
     const wrap = el("div", "ps-note ps-cards"), { sec } = pageSection(page, key);
     const blocks = sec ? cardBlocks(sec.lines) : [];
+    if (blocks.filter(b => b.task).length > 1) { // sort this section's action cards once (they can still be dragged after)
+      const bar = el("div", "card-sort psec-sort"); bar.setAttribute("role", "group"); bar.setAttribute("aria-label", "Sort the action cards");
+      bar.appendChild(el("span", "card-sort-l", "Sort"));
+      [["priority", "Priority"], ["due", "Due date"]].forEach(([k, label]) => { const b = el("button", "mini-btn", label); b.type = "button";
+        b.title = "Put this section's action cards in order of " + label.toLowerCase() + " (once; notes stay where they are)"; b.onclick = () => sortCards(page, String(key), k); bar.appendChild(b); });
+      wrap.appendChild(bar);
+    }
     const dragStart = (node, bi, task) => { node.draggable = true;
       // Pressing in an unfolded card's details or in a text box selects text instead of dragging the card.
       node.addEventListener("pointerdown", e => { node.draggable = !e.target.closest(".ti-detail, textarea, input, select, [contenteditable]"); });
@@ -9424,7 +9453,7 @@
     };
     blocks.forEach((b, bi) => {
       if (b.task) {
-        const t = b.task, card = el("div", "card card-action" + (t.archived ? " done" : "")); card.innerHTML = taskChipHtmlBlock(t);
+        const t = b.task, card = el("div", "card card-action" + (t.archived ? " done" : "")); card.innerHTML = taskChipHtmlBlock(t); cardNumber(card, page, t);
         const para = cardParagraph(page, t), pv = para.length ? null : notesPreview(t);
         if (pv) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(pv, "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
         if (para.length) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(para.slice(0, 2).join("\n"), "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
@@ -9451,7 +9480,7 @@
       }
     });
     (carried || []).forEach(t => { // open actions from earlier meetings' section of the same name
-      const card = el("div", "card card-action card-carried"); card.innerHTML = taskChipHtmlBlock(t);
+      const card = el("div", "card card-action card-carried"); card.innerHTML = taskChipHtmlBlock(t); cardNumber(card, page, t);
       card.title = "An open action from an earlier meeting"; const pv = notesPreview(t);
       if (pv) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(pv, "cc:" + page.id + ":" + t.id); card.appendChild(sn); }
       card.draggable = true; card.addEventListener("dragstart", e => { e.dataTransfer.setData("text/x-task", t.id); e.dataTransfer.effectAllowed = "move"; });
