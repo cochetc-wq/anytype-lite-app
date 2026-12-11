@@ -165,6 +165,10 @@
   .card.card-dragging { opacity: 0.45; }
   .card.card-drop { box-shadow: 0 -3px 0 var(--accent), var(--shadow-border); }
   .card-no { flex: none; min-width: 20px; height: 18px; padding: 0 5px; margin-right: 6px; border-radius: 9px; background: var(--accent-dim); color: var(--accent); font-size: var(--fs-2xs); font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+  .card-filter { display: flex; justify-content: flex-end; margin: 0 0 4px; font-size: var(--fs-sm); color: var(--text-dim); }
+  .card-filter select { width: auto; }
+  .page-section[hidden] { display: none; }
+  .card-filter.on select { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   .card-sort { align-self: flex-end; align-items: center; margin-bottom: -2px; }
   .card-sort-l { font-size: var(--fs-2xs); color: var(--text-dim); }
   .card.card-merge { position: relative; box-shadow: 0 0 0 2px var(--accent); }
@@ -901,7 +905,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.11.4"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.11.5"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -4598,6 +4602,7 @@
       }
       body.appendChild(box);
     }
+    const who = isCardsPage(obj) ? cardFilterBar(obj, body, groups, rerender) : null; // only one person's action cards
     rows.forEach(({ sec, key }, n) => {
       const row = document.createElement("div"); row.className = "page-section" + (n === rows.length - 1 ? " grow" : "");
       let title;
@@ -4652,6 +4657,7 @@
         : notesViewEl(obj, () => { const s = pageSection(obj, key).sec; return s ? s.lines.join("\n") : ""; }, // tasks stay where they were written (also listed beside)
           obj.id + ":p" + key + ":", v => switchContentToEdit(obj, v, sectionIO(obj, key)));
       if (!isCardsPage(obj)) note.className = "section-note ps-note";
+      if (who && !note.querySelector(".card")) row.hidden = true; // filtered: a section without that person's actions
 
       row.append(title, note);
       { // a task dropped on this section (from another section, or a review page's box) moves here
@@ -9245,6 +9251,31 @@
     page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow(); renderObjectView(page.id);
     showUndoToast("Sorted by " + (mode === "due" ? "due date" : "priority"), () => { page.content = before; saveNow(); renderObjectView(page.id); });
   }
+  // Filter a cards page by person (kept while the app is open, per page): only the action cards they own (or with no
+  // owner); notes, writing boxes and sections without such cards are hidden. Returns the test, or null for everyone.
+  const pageWho = new Map(); // page id -> person id ("" = no owner)
+  function cardWhoTest(page) {
+    if (!pageWho.has(page.id)) return null;
+    const id = pageWho.get(page.id), F = taskFields();
+    return t => { const o = F ? ownersOf(t, F) : []; return id ? o.some(p => p.id === id) : !o.length; };
+  }
+  function cardFilterBar(page, body, groups, rerender) {
+    const F = taskFields(); if (!F) return null;
+    const tasks = [...new Set(tasksLinkedIn(page.content || "").concat(...groups.map(g => g.tasks.filter(t => !t.archived))))], count = new Map(); let none = 0;
+    tasks.forEach(t => { const o = ownersOf(t, F); if (!o.length) none++; o.forEach(p => count.set(p, (count.get(p) || 0) + 1)); });
+    if (!tasks.length && !pageWho.has(page.id)) return null;
+    const bar = document.createElement("div"); bar.className = "card-filter";
+    const l = document.createElement("label"); l.textContent = "Show ";
+    const sel = document.createElement("select"); sel.className = "field-input"; sel.title = "Show only one person's action cards";
+    [["*", "All cards"]].concat([...count].sort((a, b) => personDisplayName(a[0]).localeCompare(personDisplayName(b[0]))).map(([p, n]) => [p.id, personDisplayName(p) + "'s actions (" + n + ")"]),
+      none ? [["", "Actions with no owner (" + none + ")"]] : []).forEach(([v, n]) => { const o = document.createElement("option"); o.value = v; o.textContent = n; sel.appendChild(o); });
+    sel.value = pageWho.has(page.id) ? pageWho.get(page.id) : "*";
+    if (sel.value === "" && !none || sel.selectedIndex < 0) { pageWho.delete(page.id); sel.value = "*"; } // that person has no action here any more
+    sel.onchange = () => { if (sel.value === "*") pageWho.delete(page.id); else pageWho.set(page.id, sel.value); rerender(); };
+    l.appendChild(sel); bar.appendChild(l); bar.classList.toggle("on", pageWho.has(page.id));
+    body.appendChild(bar);
+    return cardWhoTest(page);
+  }
   // The action's number (the same in every meeting's minutes) on its card.
   function cardNumber(card, t) {
     const n = t.actionNo, title = card.querySelector(".ti-title"); if (!n || !title) return;
@@ -9262,8 +9293,9 @@
   function cardsSectionEl(page, key, rerender, carried) {
     const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
     const wrap = el("div", "ps-note ps-cards"), { sec } = pageSection(page, key);
-    const blocks = sec ? cardBlocks(sec.lines) : [];
-    if (blocks.filter(b => b.task).length > 1) { // sort this section's action cards once (they can still be dragged after)
+    const who = cardWhoTest(page), blocks = (sec ? cardBlocks(sec.lines) : []).map((b, bi) => Object.assign(b, { bi })).filter(b => !who || (b.task && who(b.task)));
+    if (who) carried = (carried || []).filter(who);
+    if (!who && blocks.filter(b => b.task).length > 1) { // sort this section's action cards once (they can still be dragged after)
       const bar = el("div", "card-sort psec-sort"); bar.setAttribute("role", "group"); bar.setAttribute("aria-label", "Sort the action cards");
       bar.appendChild(el("span", "card-sort-l", "Sort"));
       [["priority", "Priority"], ["due", "Due date"]].forEach(([k, label]) => { const b = el("button", "mini-btn", label); b.type = "button";
@@ -9294,7 +9326,7 @@
         rerender();
       });
     };
-    blocks.forEach((b, bi) => {
+    blocks.forEach(b => { const bi = b.bi; // its place in the section (also when filtered)
       if (b.task) {
         const t = b.task, card = el("div", "card card-action" + (t.archived ? " done" : "")); card.innerHTML = taskChipHtmlBlock(t); cardNumber(card, t);
         const para = cardParagraph(page, t), pv = para.length ? null : notesPreview(t);
@@ -9344,7 +9376,7 @@
       if (commitCardText(page, key, text)) { rerender(); if (again) { again = false; const nb = document.querySelector('#objectView .card-write[data-psec="' + key + '"]'); if (nb) nb.focus({ preventScroll: true }); } } };
     ta.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.defaultPrevented) { e.preventDefault(); again = true; commit(); } });
     ta.addEventListener("blur", () => { if (!ta.value.trim()) return; if (pointerDown) document.addEventListener("mouseup", () => setTimeout(commit, 0), { once: true }); else setTimeout(commit, 0); });
-    boxWrap.appendChild(ta); wrap.appendChild(boxWrap);
+    boxWrap.appendChild(ta); if (!who) wrap.appendChild(boxWrap); // filtered by person: no writing (a note would vanish)
     dropOn(wrap); // dropped on the section, outside a card: at its end
     return wrap;
   }
