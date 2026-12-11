@@ -900,7 +900,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.11"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.11.2"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -9385,6 +9385,8 @@
       saveNow(); renderObjectView(page.id); });
     return true;
   }
+  // A task card's preview: the first line of its notes that says something (not a "From [[page]]" header).
+  const notesPreview = t => ((t.content || "").split("\n").map(l => l.replace(/^>\s?/, "").trim()).find(l => l && !/^From \[\[[^\]]+\]\]/.test(l)) || "");
   // A task's paragraph from this page (its "From [[page]]" block), for the card and the minutes.
   function cardParagraph(page, t) {
     const m = (t.content || "").match(contextBlockRe(page));
@@ -9396,7 +9398,10 @@
     const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
     const wrap = el("div", "ps-note ps-cards"), { sec } = pageSection(page, key);
     const blocks = sec ? cardBlocks(sec.lines) : [];
-    const dragStart = (node, bi, task) => { node.draggable = true; node.addEventListener("dragstart", e => {
+    const dragStart = (node, bi, task) => { node.draggable = true;
+      // Pressing in an unfolded card's details or in a text box selects text instead of dragging the card.
+      node.addEventListener("pointerdown", e => { node.draggable = !e.target.closest(".ti-detail, textarea, input, select, [contenteditable]"); });
+      node.addEventListener("dragstart", e => {
       e.stopPropagation(); e.dataTransfer.setData("text/x-card", JSON.stringify({ page: page.id, key: String(key), bi })); if (task) e.dataTransfer.setData("text/x-task", task.id);
       e.dataTransfer.effectAllowed = "move"; node.classList.add("card-dragging"); cardDrag = { page: page.id, key: String(key), bi, task: !!task }; });
       node.addEventListener("dragend", () => { node.classList.remove("card-dragging"); cardDrag = null; }); };
@@ -9420,7 +9425,8 @@
     blocks.forEach((b, bi) => {
       if (b.task) {
         const t = b.task, card = el("div", "card card-action" + (t.archived ? " done" : "")); card.innerHTML = taskChipHtmlBlock(t);
-        const para = cardParagraph(page, t);
+        const para = cardParagraph(page, t), pv = para.length ? null : notesPreview(t);
+        if (pv) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(pv, "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
         if (para.length) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(para.slice(0, 2).join("\n"), "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
         dragStart(card, bi, t); dropOn(card, bi, t); wrap.appendChild(card);
       } else {
@@ -9446,7 +9452,8 @@
     });
     (carried || []).forEach(t => { // open actions from earlier meetings' section of the same name
       const card = el("div", "card card-action card-carried"); card.innerHTML = taskChipHtmlBlock(t);
-      card.appendChild(el("div", "card-snippet", "from an earlier meeting"));
+      card.title = "An open action from an earlier meeting"; const pv = notesPreview(t);
+      if (pv) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(pv, "cc:" + page.id + ":" + t.id); card.appendChild(sn); }
       card.draggable = true; card.addEventListener("dragstart", e => { e.dataTransfer.setData("text/x-task", t.id); e.dataTransfer.effectAllowed = "move"; });
       wrap.appendChild(card);
     });
