@@ -876,6 +876,7 @@
         <button id="autoBackupBtn" role="menuitem">Set up auto-backup...</button>
         <button id="exportBtn" role="menuitem">Export backup (.json)</button>
         <button id="exportMdBtn" role="menuitem">Export Markdown to a folder…</button>
+        <button id="trackerBtn" role="menuitem">Export action tracker…</button>
         <button id="importBtn" role="menuitem">Import backup (.json)</button>
         <button id="todoistBtn" role="menuitem">Import from Todoist…</button>
         <button id="onenoteBtn" role="menuitem">Import from OneNote…</button>
@@ -915,7 +916,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.14"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.14.2"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -8122,6 +8123,15 @@
     rows.forEach((r, j) => { const n = j + 3; x += '<row r="' + n + '">' + r.map((c, i) => xlCell(xlCol(i) + n, c.v, c.s)).join("") + "</row>"; });
     return x + '</sheetData><autoFilter ref="A2:' + end + '"/></worksheet>';
   }
+  // A sheet of label / value lines under a title (no filter): the tracker's first page.
+  function xlInfoSheet(title, pairs, selected) {
+    let x = XML_HEAD + '<worksheet xmlns="' + XL_MAIN + '" xmlns:r="' + XL_REL + '"><dimension ref="A1:B' + (pairs.length + 2) + '"/>' +
+      '<sheetViews><sheetView workbookViewId="0"' + (selected ? ' tabSelected="1"' : "") + "/></sheetViews>" +
+      '<sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="18" customWidth="1"/><col min="2" max="2" width="90" customWidth="1"/></cols><sheetData>' +
+      '<row r="1">' + xlCell("A1", title, 1) + "</row>";
+    pairs.forEach(([k, v], j) => { const n = j + 3; x += '<row r="' + n + '">' + xlCell("A" + n, k, 2) + xlCell("B" + n, v, 6) + "</row>"; });
+    return x + "</sheetData></worksheet>";
+  }
   // Styles: 0 plain (top-aligned), 1 title, 2 header, 3 date, 4 overdue date (red bold), 5 red bold text, 6 wrapped text, 7 left-aligned number.
   const xlStyles = XML_HEAD + '<styleSheet xmlns="' + XL_MAIN + '">' +
     '<fonts count="4"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="14"/><name val="Calibri"/><family val="2"/></font>' +
@@ -8149,7 +8159,7 @@
       ["_rels/.rels", XML_HEAD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + XL_REL + '/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
       ["xl/workbook.xml", XML_HEAD + '<workbook xmlns="' + XL_MAIN + '" xmlns:r="' + XL_REL + '"><bookViews><workbookView activeTab="0"/></bookViews><sheets>' +
         sheets.map((s, i) => '<sheet name="' + s[0] + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join("") + "</sheets><definedNames>" +
-        sheets.map((s, i) => '<definedName name="_xlnm._FilterDatabase" localSheetId="' + i + '" hidden="1">\'' + s[0] + "'!$A$2:$" + s[3] + "$" + (s[2] + 2) + "</definedName>").join("") + "</definedNames></workbook>"],
+        sheets.map((s, i) => s[3] ? '<definedName name="_xlnm._FilterDatabase" localSheetId="' + i + '" hidden="1">\'' + s[0] + "'!$A$2:$" + s[3] + "$" + (s[2] + 2) + "</definedName>" : "").join("") + "</definedNames></workbook>"],
       ["xl/_rels/workbook.xml.rels", XML_HEAD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
         sheets.map((s, i) => '<Relationship Id="rId' + (i + 1) + '" Type="' + XL_REL + '/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join("") +
         '<Relationship Id="rId' + (sheets.length + 1) + '" Type="' + XL_REL + '/styles" Target="styles.xml"/></Relationships>'],
@@ -8176,6 +8186,87 @@
     const size = central.reduce((s, x) => s + x.byteLength, 0), e = new DataView(new ArrayBuffer(22));
     e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, size, true); e.setUint32(16, off, true);
     return new Blob(parts.concat(central, [e.buffer]), { type: mime });
+  }
+
+  // ---------- action tracker (a read-only Excel copy to share) ----------
+  // The actions of one tag, saved on demand as "<title> - <tag> - <date>.xlsx" in a folder you pick (e.g. a SharePoint
+  // folder synced to this PC; elsewhere it downloads). Three sheets: Summary (the title, tag, date, where it's saved, who
+  // updated and reviewed it, counts), Open and Closed (number, action, owner, due date, project, meeting; never notes).
+  // Nothing comes back from the file. An action without a number gets one for good. db.trackerExport keeps the choices.
+  function trackerTasks(tag) {
+    const tt = typeByName("Tasks"), tagsF = tt && tt.fields.find(f => f.kind === "tags");
+    return tagsF ? objectsOfType(tt.id).filter(o => Array.isArray(o.fields[tagsF.id]) && o.fields[tagsF.id].includes(tag.id)) : [];
+  }
+  async function trackerFolder(pick) {
+    let h = null; if (!pick) try { h = await idbGet("trackerDir"); } catch (e) { /* none yet */ }
+    if (h) { let p = "prompt"; try { p = await h.queryPermission({ mode: "readwrite" }); if (p !== "granted") p = await h.requestPermission({ mode: "readwrite" }); } catch (e) { /* asked below */ }
+      if (p === "granted") return h; }
+    if (!window.showDirectoryPicker) return null;
+    try { h = await window.showDirectoryPicker({ mode: "readwrite", id: "anytype-lite-tracker" }); } catch (e) { return null; }
+    idbSet("trackerDir", h).catch(() => {}); return h;
+  }
+  const safeFileName = n => n.replace(/[\\/:*?"<>|]+/g, "-").trim();
+  function trackerWorkbook(o, tag, tasks) {
+    const today = dateToday(), dmy = today.slice(8, 10) + "/" + today.slice(5, 7) + "/" + today.slice(0, 4), head = o.title + " · @" + tag.title + " · exported " + dmy + " · read-only copy";
+    const meet = trackerMeetings(), common = t => [{ v: t.actionNo || "", s: 7 }, { v: t.title, s: 6 }, { v: taskOwners(t).join(", "), s: 6 }];
+    const closedAt = t => t.doneAt || t.updatedAt || "";
+    const open = sortForActions(tasks.filter(t => !t.archived)).map(t => { const due = (taskField(t, "Due Date") || "").slice(0, 10), late = !!due && due < today;
+      return common(t).concat({ v: xlDate(due), s: late ? 4 : 3 }, { v: late ? "Overdue" : "Open", s: late ? 5 : 0 }, { v: relProject(t) || "", s: 6 }, { v: meet.get(t.id) || "", s: 6 }); });
+    const closed = tasks.filter(t => t.archived).sort((a, b) => closedAt(b).localeCompare(closedAt(a))).map(t =>
+      common(t).concat({ v: xlDate((taskField(t, "Due Date") || "").slice(0, 10)), s: 3 }, { v: closedAt(t) ? xlDate(fmtDate(new Date(closedAt(t)))) : "", s: 3 }, { v: relProject(t) || "", s: 6 }, { v: meet.get(t.id) || "", s: 6 }));
+    const late = open.filter(r => r[4].v === "Overdue").length, w = [7, 60, 22, 12], tail = [26, 34];
+    const info = [["Exported on", dmy + " " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })], ["Tag", "@" + tag.title], ["Saved in", o.location || ""],
+      ["Updated by", o.updatedBy || ""], ["Reviewed by", o.reviewedBy || ""], ["Open actions", open.length + (late ? " (" + late + " overdue)" : "")], ["Closed actions", String(closed.length)],
+      ["Note", "A read-only copy of the action list. Changes made in this file are not taken back: ask the person who updates it."]];
+    return { open, closed, blob: xlsxFile([["Summary", xlInfoSheet(o.title + " · @" + tag.title, info, true), info.length, null],
+      ["Open", xlSheet(head, ["No.", "Action", "Owner", "Due date", "Status", "Project", "Meeting"], w.concat(10, tail), open, false), open.length, "G"],
+      ["Closed", xlSheet(head, ["No.", "Action", "Owner", "Due date", "Closed on", "Project", "Meeting"], w.concat(12, tail), closed, false), closed.length, "G"]]) };
+  }
+  async function showTrackerExport() {
+    const o = db.trackerExport || {}, overlay = document.getElementById("modalOverlay"), box = document.getElementById("modalBox");
+    let handle = null; try { handle = await idbGet("trackerDir"); } catch (e) { /* none yet */ }
+    overlay.style.display = "flex"; box.innerHTML = "";
+    const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
+    const wrap = el("div", "meet-wrap"); box.appendChild(wrap);
+    wrap.appendChild(el("div", "modal-heading", "Export action tracker"));
+    wrap.appendChild(el("div", "meet-src", "The actions with the tag below, saved as a read-only Excel file (Summary, Open and Closed sheets) for colleagues to read. Nothing is read back from it."));
+    const tagsT = typeByName("Tags"), tagNames = tagsT ? objectsOfType(tagsT.id).filter(x => !x.archived).map(x => x.title).sort((a, b) => a.localeCompare(b)) : [];
+    const me = db.radar && db.radar.me && db.objects[db.radar.me];
+    const grid = el("div", "meet-grid"), list = el("datalist"), input = (v, ph) => { const i = el("input"); i.value = v || ""; i.placeholder = ph || ""; return i; };
+    list.id = "trackerTagList"; tagNames.forEach(n => { const op = el("option"); op.value = n; list.appendChild(op); });
+    const titleIn = input(o.title || "Action Tracker", "e.g. Project - Action Tracker"), tagIn = input(o.tagId && db.objects[o.tagId] ? db.objects[o.tagId].title : "", "shared");
+    const locIn = input(o.location, "where colleagues find it, e.g. the SharePoint folder"), byIn = input(o.updatedBy || (me ? personDisplayName(me) : ""), "your name"), revIn = input(o.reviewedBy, "who checked it (optional)");
+    tagIn.setAttribute("list", list.id);
+    const folderRow = el("div"), folderName = el("span", null, window.showDirectoryPicker ? (handle ? handle.name : "none chosen") : "Downloads (this browser can't write to a folder)"), pick = el("button", null, "Choose…");
+    pick.type = "button"; folderRow.append(folderName); if (window.showDirectoryPicker) folderRow.append(" ", pick);
+    [["Title", titleIn], ["Tag @", tagIn], ["Folder", folderRow], ["Saved in", locIn], ["Updated by", byIn], ["Reviewed by", revIn]].forEach(([l, x]) => grid.append(el("label", "meet-label", l), x));
+    grid.appendChild(list); wrap.appendChild(grid);
+    const count = el("div", "meet-src"), name = el("div", "meet-src"); wrap.append(count, name);
+    const tagNamed = () => tagsT && objectsOfType(tagsT.id).find(x => x.title.trim().toLowerCase() === tagIn.value.trim().replace(/^@+/, "").toLowerCase());
+    const fileName = tag => safeFileName((titleIn.value.trim() || "Action Tracker") + " - " + (tag ? tag.title : "tag") + " - " + dateToday()) + ".xlsx";
+    const update = () => { const tag = tagNamed(), ts = tag ? trackerTasks(tag) : [], open = ts.filter(t => !t.archived).length;
+      count.textContent = tag ? ts.length + " action" + (ts.length === 1 ? "" : "s") + " tagged @" + tag.title + " (" + open + " open)." : tagIn.value.trim() ? "No tag with that name." : "Type the tag whose actions you share.";
+      name.textContent = "File: “" + fileName(tag) + "” (a new file each day; the same day, it's replaced)."; };
+    [titleIn, tagIn].forEach(i => { i.oninput = update; }); update();
+    pick.onclick = async () => { const h = await trackerFolder(true); if (h) { handle = h; folderName.textContent = h.name; if (!locIn.value.trim()) locIn.value = h.name; } };
+    const actions = el("div", "modal-actions"), cancel = el("button", null, "Cancel"), go = el("button", "primary", "Export");
+    cancel.type = go.type = "button"; cancel.onclick = closeModal; actions.append(cancel, go); wrap.appendChild(actions);
+    box.onkeydown = e => { if (e.key === "Escape") { e.preventDefault(); closeModal(); } };
+    go.onclick = async () => {
+      const tag = tagNamed(); if (!tag) { count.textContent = "Type an existing tag (the one on the actions to share)."; tagIn.focus(); return; }
+      let dir = null;
+      if (window.showDirectoryPicker) { dir = await trackerFolder(false); if (!dir) { count.textContent = "Choose the folder first."; return; } }
+      db.trackerExport = { title: titleIn.value.trim() || "Action Tracker", tagId: tag.id, location: locIn.value.trim() || (dir ? dir.name : ""), updatedBy: byIn.value.trim(), reviewedBy: revIn.value.trim() };
+      const tasks = trackerTasks(tag);
+      tasks.filter(t => !t.actionNo).sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || "")).forEach(t => { t.actionNo = db.nextActionNo++; }); // numbers for good, as in the minutes
+      saveNow();
+      const wb = trackerWorkbook(db.trackerExport, tag, tasks), file = fileName(tag);
+      if (dir) { try { await fsWrite(dir, file, wb.blob); } catch (e) { count.textContent = "Couldn't save: " + (e.message || String(e)) + " — if the file is open in Excel, close it and try again."; return; } }
+      else { const a = document.createElement("a"); a.href = URL.createObjectURL(wb.blob); a.download = file; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
+      closeModal();
+      showChoice("Action tracker exported", wb.open.length + " open and " + wb.closed.length + " closed actions are in “" + file + "”" + (dir ? ", in the folder “" + dir.name + "”." : ", downloaded: move it to the shared folder."), [{ label: "OK", primary: true }]);
+    };
+    tagIn.focus();
   }
 
   // ---------- review file in Excel (a review page ↔ a dated .xlsx, e.g. in a synced SharePoint folder) ----------
@@ -10417,6 +10508,9 @@
   document.getElementById("autoBackupBtn").innerHTML = ico("download") + "<span>Choose data folder…</span>";
   document.getElementById("autoBackupBtn").title = "Pick a folder once (ideally on OneDrive): from then on every change is also saved there, as JSON and as readable Markdown files.";
   document.getElementById("autoBackupBtn").onclick = chooseDataFolder;
+  document.getElementById("trackerBtn").innerHTML = ico("upload") + "<span>Export action tracker…</span>";
+  document.getElementById("trackerBtn").title = "Save the actions of one tag as a read-only Excel file in a folder you choose (e.g. a SharePoint folder), for colleagues to read.";
+  document.getElementById("trackerBtn").onclick = showTrackerExport;
   document.getElementById("exportMdBtn").innerHTML = ico("download") + "<span>Export Markdown to a folder…</span>";
   document.getElementById("exportMdBtn").onclick = exportMarkdownOnce;
   document.getElementById("todoistBtn").innerHTML = ico("upload") + "<span>Import from Todoist…</span>";
