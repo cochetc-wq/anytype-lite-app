@@ -161,13 +161,21 @@
   .rep-prev p { margin: 6px 0 2px; } .rep-prev ul { margin: 0 0 4px; padding-left: 18px; }
   .sem-head { cursor: default; color: var(--accent); }
   .ps-cards { display: flex; flex-direction: column; gap: 6px; }
-  .card { border-radius: 10px; background: var(--bg-card); box-shadow: var(--shadow-border); padding: 6px 10px; }
+  .card { position: relative; border-radius: 10px; background: var(--bg-card); box-shadow: var(--shadow-border); padding: 6px 32px 6px 10px; }
+  .card-del { position: absolute; top: 5px; right: 5px; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--text-dim); opacity: 0; }
+  .card-del svg { width: 13px; height: 13px; }
+  .card:hover > .card-del, .card-del:focus-visible { opacity: 1; }
+  .card-del:hover { color: var(--danger); background: var(--hover); }
+  .card-date { position: absolute; right: 8px; bottom: 4px; font-size: var(--fs-2xs); color: var(--text-dim); font-variant-numeric: tabular-nums; }
+  .card.card-old { opacity: 0.55; }
+  .card-filter { gap: 6px; align-items: center; }
   .card.card-dragging { opacity: 0.45; }
   .card.card-drop { box-shadow: 0 -3px 0 var(--accent), var(--shadow-border); }
   .card-no { flex: none; min-width: 20px; height: 18px; padding: 0 5px; margin-right: 6px; border-radius: 9px; background: var(--accent-dim); color: var(--accent); font-size: var(--fs-2xs); font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
   .card-filter { display: flex; justify-content: flex-end; margin: 0 0 4px; font-size: var(--fs-sm); color: var(--text-dim); }
   .card-filter select { width: auto; }
   .page-section[hidden] { display: none; }
+  .hl-bar[hidden] { display: none; } /* the highlight toolbar: only while text is selected */
   .card-filter.on select { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   .card-sort { align-self: flex-end; align-items: center; margin-bottom: -2px; }
   .card-sort-l { font-size: var(--fs-2xs); color: var(--text-dim); }
@@ -177,9 +185,10 @@
   .card-action > .task-inline { margin: 0; box-shadow: none; background: transparent; padding-left: 0; }
   .card-snippet { margin: 2px 0 2px 30px; font-size: var(--fs-xs); color: var(--text-dim); white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .card-carried { opacity: 0.85; border-left: 3px solid var(--border); }
-  .card-note { cursor: text; position: relative; }
+  .card-note { cursor: text; background: color-mix(in srgb, var(--bg-card) 88%, #e9c46a); } /* notes: a warm tint; actions stay plain */
+  .card-note .card-text { padding-bottom: 6px; }
   .card-note .card-text { white-space: pre-wrap; line-height: 1.5; }
-  .card-note .card-mk { position: absolute; top: 4px; right: 6px; font-size: var(--fs-xs); padding: 1px 8px; opacity: 0; }
+  .card-note .card-mk { position: absolute; top: 4px; right: 30px; font-size: var(--fs-xs); padding: 1px 8px; opacity: 0; }
   .card-note:hover .card-mk, .card-mk:focus-visible { opacity: 1; }
   .card-edit, .card-write { width: 100%; font: inherit; line-height: 1.5; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--bg); color: var(--text); resize: none; overflow: hidden; }
   .card-write { border-style: dashed; background: transparent; }
@@ -906,7 +915,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.11.6"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.14"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -985,6 +994,7 @@
     const topNo = Object.values(db.objects).reduce((m, o) => Math.max(m, o.actionNo || 0), 0);
     db.nextActionNo = Math.max(db.nextActionNo || 1, (db.tracker && db.tracker.nextNo) || 1, topNo + 1);
     delete db.tracker; actionsScan = "";
+    caseExistingNames();
   }
   // Each open action linked on a meeting page gets a number for good (in the order the pages and their text came), so
   // it keeps it in every meeting's minutes, on its cards and in action lists; search "#57" finds it. Only pages
@@ -1386,7 +1396,7 @@
     const sections = parseMeetingSections(obj.content || "");
     if (!sections.length) {
       showDialog({ heading: "Nothing to carry forward", cancelLabel: null,
-        text: 'No "## Section" was found on this page. Add a section (or a Heading 2 from the "/" menu) with "### This week" underneath.' });
+        text: 'No section was found on this page. Add one first (Add section, or "/Topic" on its own line).' });
       return;
     }
     showDialog({ heading: "Start next week", text: "Title for next week's page:", value: suggestNextWeekTitle(obj.title), okLabel: "Create page",
@@ -1405,8 +1415,7 @@
     const fields = {};
     if (projF && Array.isArray(obj.fields[projF.id]) && obj.fields[projF.id].length) fields[projF.id] = obj.fields[projF.id].slice();
     if (prevF) fields[prevF.id] = [obj.id];
-    const content = isCardsPage(obj) ? sections.map(s => "## " + s.title).join("\n\n") // cards: the open actions come over by themselves
-      : sections.map(s => "## " + s.title + "\n### Last week\n" + s.thisLines.join("\n").trim() + "\n### This week\n").join("\n\n");
+    const content = sections.map(s => "## " + s.title).join("\n\n"); // the same sections, empty: open actions come over by themselves (no "Last week" copy)
     const newId = uid();
     db.objects[newId] = { id: newId, typeId: pageType.id, title: title || "Untitled", fields, content, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     if (isCardsPage(obj)) db.objects[newId].cards = true;
@@ -1484,9 +1493,21 @@
     const title = document.createElement("textarea"); title.className = "ti-edit-title"; title.value = task.title; title.setAttribute("aria-label", "Title"); oneLineTextarea(title); // a long title wraps
     title.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); title.blur(); } else if (e.key === "Escape") { title.value = task.title; title.blur(); } };
     title.onblur = () => {
-      const v = title.value.trim(); if (!v || v === task.title) { title.value = task.title; return; }
-      const other = findObjectByTitle(v); if (other && other !== task) { title.value = task.title; title.classList.add("bad"); title.title = "Another item already has that title"; setTimeout(() => title.classList.remove("bad"), 1500); return; }
-      const old = task.title; task.title = v; task.updatedAt = new Date().toISOString(); renameLinks(task, old); saveNow(); refreshChip();
+      let v = title.value.trim(); if (!v || v === task.title) { title.value = task.title; return; }
+      // Shortcuts typed in the title work as when writing it: p1–p4, dd/mm, auj/dem/lun…, @@person, @tag, #project.
+      const q = parseTaskQuickAdd(v), got = !!(q.priority || q.dueDate || q.tagIds.length || q.projectIds.length);
+      if (got) v = (q.title || "").trim() || task.title;
+      const other = v !== task.title && findObjectByTitle(v); if (other && other !== task) { title.value = task.title; title.classList.add("bad"); title.title = "Another item already has that title"; setTimeout(() => title.classList.remove("bad"), 1500); return; }
+      const old = task.title; task.title = v; task.updatedAt = new Date().toISOString(); renameLinks(task, old);
+      if (got) {
+        const tagsF = t.fields.find(x => x.kind === "tags"), projF = F("Project");
+        if (q.priority && F("Priority")) task.fields[F("Priority").id] = q.priority;
+        if (q.dueDate && F("Due Date")) task.fields[F("Due Date").id] = q.dueDate;
+        if (q.tagIds.length && tagsF) task.fields[tagsF.id] = Array.from(new Set((task.fields[tagsF.id] || []).concat(q.tagIds)));
+        if (q.projectIds.length && projF) task.fields[projF.id] = [q.projectIds[0]];
+      }
+      saveNow(); refreshChip();
+      if (got) { title.value = task.title; if (currentView.kind === "object") renderObjectView(currentView.id); else openView(currentView); } // the fields show what was set
     };
     d.appendChild(title);
     // Priority, Due date, Repeat, Project, Tags & people: one line (it wraps only when the window is narrow).
@@ -2679,7 +2700,7 @@
   // In exported minutes and action lists, their initials (typed, [[linked]] or @@) become that name: the first "Also
   // written" that isn't initials. Typed initials are matched in capitals and as whole words only.
   const isInitials = n => /^[A-Z]{2,4}$/.test((n || "").trim());
-  function personDisplayName(p) { return (p.aliases || []).find(a => !isInitials(a)) || p.title.trim(); }
+  function personDisplayName(p) { return nameCase((p.aliases || []).find(a => !isInitials(a)) || p.title.trim()); }
   function fullNamer() {
     const PT = typeByName("Persons"), byInitials = new Map(), byTitle = new Map();
     if (PT) objectsOfType(PT.id).filter(p => !p.archived).forEach(p => {
@@ -3113,11 +3134,31 @@
   // Invite text must not trigger the notes' shortcuts (#project, @tag, @@person, [] task, [[link]]) when the section is next edited.
   function defuse(s) { return (s || "").replace(/#/g, "＃").replace(/@/g, "＠").replace(/\[\]/g, "[ ]").replace(/\[\[/g, "[ [").replace(/\]\]/g, "] ]"); }
   // "Martin, Alice (EDF)" -> "Alice Martin"; an address-only entry -> a name made from the address.
+  // A name written in capitals ("DUPONT Jean", as Outlook often has it) in normal letters ("Dupont Jean"); "de", "van"…
+  // inside a name in small letters. A single word stays as it is (initials such as JDU).
+  const NAME_SMALL = new Set(["de", "du", "des", "la", "le", "van", "von", "der", "den", "di", "da", "del"]);
+  function nameCase(n) {
+    const words = (n || "").trim().split(/\s+/); if (words.length < 2) return (n || "").trim();
+    return words.map((w, i) => !/^[\p{Lu}'’.-]+$/u.test(w) || !/\p{Lu}{2}/u.test(w) ? w : i && NAME_SMALL.has(w.toLowerCase()) ? w.toLowerCase()
+      : w.toLowerCase().replace(/(^|[-'’])(\p{L})/gu, (m, sep, c) => sep + c.toUpperCase())).join(" ");
+  }
+  // Once: people already here with a name in capitals (their [[links]] in notes follow).
+  function caseExistingNames() {
+    if (db.namesCased) return; db.namesCased = new Date().toISOString();
+    const pt = typeByName("Persons"); if (!pt) return;
+    objectsOfType(pt.id).forEach(p => {
+      if (p.aliases) p.aliases = p.aliases.map(nameCase);
+      const old = p.title.trim(), nt = nameCase(old); if (nt === old || Object.values(db.objects).some(o => o !== p && o.title.trim().toLowerCase() === nt.toLowerCase() && o.title.trim() !== old)) return;
+      const re = new RegExp("\\[\\[" + old.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\]\\]", "gi");
+      Object.values(db.objects).forEach(o => { if (o.content && re.test(o.content)) { re.lastIndex = 0; o.content = o.content.replace(re, "[[" + nt + "]]"); } re.lastIndex = 0; });
+      p.title = nt; p.updatedAt = new Date().toISOString();
+    });
+  }
   function cleanPersonName(name, email) {
     let n = (name || "").replace(/\s*\([^)]*\)\s*/g, " ").replace(/\s+/g, " ").trim();
     const m = n.match(/^([^,]+),\s*(.+)$/); if (m) n = m[2] + " " + m[1];
     if (!n || /@/.test(n)) { const local = ((email || n).split("@")[0] || "").replace(/[._-]+/g, " ").trim(); n = local.replace(/(^|\s)(\p{L})/gu, (x, sp, c) => sp + c.toUpperCase()); }
-    return n.replace(/@/g, "");
+    return nameCase(n.replace(/@/g, ""));
   }
   const personKey = name => (name || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\([^)]*\)/g, " ").split(/[^\p{L}\p{N}]+/u).filter(Boolean).sort().join(" ");
   function findPerson(name, email) {
@@ -5614,7 +5655,7 @@
       });
       const inp = document.createElement("input"); inp.className = "em-who-add"; inp.placeholder = (person.aliases || []).length ? "+ add" : "initials (JDU) or full name (Jean Dupont: used in minutes)";
       inp.setAttribute("aria-label", "Add initials");
-      inp.onkeydown = e => { if (e.key !== "Enter") return; e.preventDefault(); const raw = inp.value.trim(), v = /^\p{L}{2,4}$/u.test(raw) ? raw.toUpperCase() : raw; // initials in capitals; a full name as typed
+      inp.onkeydown = e => { if (e.key !== "Enter") return; e.preventDefault(); const raw = inp.value.trim(), v = /^\p{L}{2,4}$/u.test(raw) ? raw.toUpperCase() : nameCase(raw); // initials in capitals; a full name in normal letters
         if (v.length >= 2 && !personNames(person).some(n => n.toUpperCase() === v)) { person.aliases = (person.aliases || []).concat(v); person.updatedAt = new Date().toISOString(); saveNow(); }
         paint(); row.querySelector("input").focus(); };
       row.appendChild(inp);
@@ -5933,6 +5974,9 @@
     });
     return { title: out.replace(/\s{2,}/g, " ").trim(), sectionId };
   }
+  // lun, mar, mer, jeu, ven, sam, dim (or the whole day: lundi…): the next one after today (today itself: auj).
+  const WEEKDAYS = ["dim", "lun", "mar", "mer", "jeu", "ven", "sam"], WEEKDAY_RE = /\b(lun(?:di)?|mar(?:di)?|mer(?:credi)?|jeu(?:di)?|ven(?:dredi)?|sam(?:edi)?|dim(?:anche)?)\b/i;
+  function dateNextWeekday(dow) { const d = new Date(); d.setDate(d.getDate() + ((dow - d.getDay() + 7) % 7 || 7)); return fmtDate(d); }
   function parseTaskQuickAdd(raw) {
     let text = raw;
     let priority = null, dueDate = null;
@@ -5962,6 +6006,7 @@
     else if (/\bmois\b/i.test(text)) { dueDate = dateLastWorkdayOfMonth(); text = text.replace(/\bmois\b/i, " "); }
     else if (/\bdem\b/i.test(text)) { dueDate = dateTomorrow(); text = text.replace(/\bdem\b/i, " "); }
     else if (/\bauj\b/i.test(text)) { dueDate = dateToday(); text = text.replace(/\bauj\b/i, " "); }
+    else if (WEEKDAY_RE.test(text)) { const m = text.match(WEEKDAY_RE); dueDate = dateNextWeekday(WEEKDAYS.indexOf(m[1].slice(0, 3).toLowerCase())); text = text.replace(WEEKDAY_RE, " "); }
 
     // @@person and @tag (try @@ first so it isn't swallowed by the single-@ pattern)
     text = text.replace(/@(@?)([^\s@#\[\]]+)/g, (m, dbl, name) => {
@@ -7379,7 +7424,7 @@
     const inp = document.createElement("input"); inp.className = "modal-title-input"; inp.type = "text";
     inp.style.cssText = "width:100%;margin:0;";
     const hints = (hasProject ? ["# project"] : []).concat(tagsField ? ["@ tag", "@@ person"] : []);
-    if (type.name === "Tasks") hints.push(...(hasProject ? ["/ section"] : []), "p1-4", "auj/dem/sem/mois");
+    if (type.name === "Tasks") hints.push(...(hasProject ? ["/ section"] : []), "p1-4", "auj/dem/sem/mois, lun–dim");
     inp.placeholder = hints.length ? "Title  (" + hints.join(" · ") + ")" : "Title";
     inpWrap.appendChild(inp);
     box.appendChild(inpWrap);
@@ -7506,7 +7551,7 @@
       if (tagsField && pendingTags.length) fields[tagsField.id] = pendingTags.slice();
       if (areaField && areaSel && areaSel.value) { fields[areaField.id] = [areaSel.value]; collapsedProjects.delete(areaSel.value); persistCollapsed(); }
 
-      // Same shorthand as the [] trigger: p1-p4, auj/dem/sem/mois, #project, @tag, @@person — parsed from
+      // Same shorthand as the [] trigger: p1-p4, auj/dem/sem/mois, lun–dim, #project, @tag, @@person — parsed from
       // whatever's still typed in the title (anything already picked via the dropdown was stripped already).
       if (type.name === "Tasks") {
         const parsed = parseTaskQuickAdd(title);
@@ -9192,15 +9237,29 @@
     });
     page.content = joinPageSections(p);
   }
+  // A note card's date: the day it was written (page.cardDates, keyed by its text, so it follows the card when moved;
+  // an edit keeps it), else the page's own date (cards from before this was kept). An action card's: when it was
+  // written on this page, else when the task was made.
+  const cardKey = lines => strHash(lines.join("\n").trim());
+  const pageDay = page => { const d = String(pageDateKey(page) || ""); return /^\d{4}-\d{2}-\d{2}/.test(d) ? d.slice(0, 10) : (page.createdAt || "").slice(0, 10); };
+  const noteDay = (page, lines) => (page.cardDates || {})[cardKey(lines)] || pageDay(page);
+  const actionDay = (page, t) => ((t.ctx || {})[page.id] || {}).day || (t.createdAt || "").slice(0, 10) || pageDay(page);
+  function noteKeys(page) { const p = splitPageSections(page.content), out = new Set(); [p.pre].concat(p.sections).forEach(s => cardBlocks(s.lines).forEach(b => { if (!b.task) out.add(cardKey(b.lines)); })); return out; }
+  function dateNewNotes(page, before, day) { const d = page.cardDates || (page.cardDates = {}); noteKeys(page).forEach(k => { if (!before.has(k) && !d[k]) d[k] = day; }); }
+  // Archived (⋯ the archive button above the cards): note cards and done actions from before page.cardsArchived (a day)
+  // are hidden; open actions always show. "Show" brings them back faded, while the app is open.
+  const pageShowOld = new Set();
+  const isOldCard = (page, b) => !!page.cardsArchived && (b.task ? !!b.task.archived && (b.task.doneAt || b.task.updatedAt || "").slice(0, 10) < page.cardsArchived : noteDay(page, b.lines) < page.cardsArchived);
   // Text written in a section's box: added at its end, then the same steps as notes ([] → tasks with their paragraph,
   // /Topic → sections, people and dates), then each paragraph becomes a card.
   function commitCardText(page, key, text) {
     if (!text.trim()) return false;
     const p = splitPageSections(page.content), sec = key === "pre" ? p.pre : p.sections[+key]; if (!sec) return false;
     while (sec.lines.length && !sec.lines[sec.lines.length - 1].trim()) sec.lines.pop();
+    const before = noteKeys(page);
     sec.lines.push(...(sec.lines.length ? [""] : []), ...text.replace(/\r/g, "").replace(/\s+$/, "").split("\n"));
     page.content = joinPageSections(p); page.updatedAt = new Date().toISOString();
-    convertInlineTriggers(page); cardify(page); saveNow();
+    convertInlineTriggers(page); cardify(page); dateNewNotes(page, before, dateToday()); saveNow();
     return true;
   }
   // Moves a card (block bi of section from) before block ti of section to (ti undefined: at the end).
@@ -9223,7 +9282,7 @@
     const fs = secOf(from), tsec = secOf(to); if (!fs || !tsec) return false;
     const fb = cardBlocks(fs.lines), tb = fs === tsec ? fb : cardBlocks(tsec.lines), src = fb[bi], dst = tb[ti];
     if (!src || !dst || src === dst || (src.task && dst.task)) return false;
-    const before = { content: page.content }, t = src.task || dst.task;
+    const before = { content: page.content }, t = src.task || dst.task, keys = noteKeys(page), day = dst.task ? null : noteDay(page, dst.lines);
     let merged;
     if (t) {
       const note = (src.task ? dst : src).lines, re = contextBlockRe(page), c = t.content || "", m = c.match(re);
@@ -9237,7 +9296,7 @@
     } else merged = { lines: dst.lines.concat(src.lines) };
     tb[ti] = merged; fb.splice(fb.indexOf(src), 1);
     fs.lines = blocksToLines(fb); if (fs !== tsec) tsec.lines = blocksToLines(tb);
-    page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow();
+    page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); if (day) dateNewNotes(page, keys, day); saveNow();
     showUndoToast("Cards merged", () => { page.content = before.content; if (before.task) { before.task[0].content = before.task[1]; before.task[0].sectionId = before.task[2]; }
       saveNow(); renderObjectView(page.id); });
     return true;
@@ -9266,8 +9325,20 @@
     const F = taskFields(); if (!F) return null;
     const tasks = [...new Set(tasksLinkedIn(page.content || "").concat(...groups.map(g => g.tasks.filter(t => !t.archived))))], count = new Map(); let none = 0;
     tasks.forEach(t => { const o = ownersOf(t, F); if (!o.length) none++; o.forEach(p => count.set(p, (count.get(p) || 0) + 1)); });
-    if (!tasks.length && !pageWho.has(page.id)) return null;
     const bar = document.createElement("div"); bar.className = "card-filter";
+    // Archive: cards from before today go out of sight (open actions stay); the count shows them again.
+    const p = splitPageSections(page.content), all = [p.pre].concat(p.sections).flatMap(x => cardBlocks(x.lines)), today = dateToday();
+    const old = page.cardsArchived ? all.filter(b => isOldCard(page, b)).length : 0;
+    const canArchive = all.some(b => !isOldCard(page, b) && (b.task ? !!b.task.archived && (b.task.doneAt || b.task.updatedAt || "").slice(0, 10) < today : noteDay(page, b.lines) < today));
+    if (old) { const sh = document.createElement("button"); sh.type = "button"; sh.className = "mini-btn" + (pageShowOld.has(page.id) ? " on" : "");
+      sh.textContent = (pageShowOld.has(page.id) ? "Hide " : "Show ") + old + " archived"; sh.title = "Cards from before " + page.cardsArchived.slice(8, 10) + "/" + page.cardsArchived.slice(5, 7);
+      sh.onclick = () => { pageShowOld.has(page.id) ? pageShowOld.delete(page.id) : pageShowOld.add(page.id); rerender(); }; bar.appendChild(sh); }
+    if (canArchive) { const ar = document.createElement("button"); ar.type = "button"; ar.className = "icon-btn sm card-archive"; ar.innerHTML = ico("archive");
+      ar.title = "Archive older cards: notes and done actions from before today are hidden (open actions stay)"; ar.setAttribute("aria-label", ar.title);
+      ar.onclick = () => { const was = page.cardsArchived; page.cardsArchived = today; page.updatedAt = new Date().toISOString(); pageShowOld.delete(page.id); saveNow(); rerender();
+        showUndoToast("Older cards archived", () => { if (was) page.cardsArchived = was; else delete page.cardsArchived; saveNow(); rerender(); }); };
+      bar.appendChild(ar); }
+    if (!tasks.length && !pageWho.has(page.id)) { if (bar.children.length) body.appendChild(bar); return null; }
     const l = document.createElement("label"); l.textContent = "Show ";
     const sel = document.createElement("select"); sel.className = "field-input"; sel.title = "Show only one person's action cards";
     [["*", "All cards"]].concat([...count].sort((a, b) => personDisplayName(a[0]).localeCompare(personDisplayName(b[0]))).map(([p, n]) => [p.id, personDisplayName(p) + "'s actions (" + n + ")"]),
@@ -9296,7 +9367,8 @@
   function cardsSectionEl(page, key, rerender, carried) {
     const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
     const wrap = el("div", "ps-note ps-cards"), { sec } = pageSection(page, key);
-    const who = cardWhoTest(page), blocks = (sec ? cardBlocks(sec.lines) : []).map((b, bi) => Object.assign(b, { bi })).filter(b => !who || (b.task && who(b.task)));
+    const who = cardWhoTest(page), showOld = pageShowOld.has(page.id);
+    const blocks = (sec ? cardBlocks(sec.lines) : []).map((b, bi) => Object.assign(b, { bi })).filter(b => (!who || (b.task && who(b.task))) && (showOld || !isOldCard(page, b)));
     if (who) carried = (carried || []).filter(who);
     if (!who && blocks.filter(b => b.task).length > 1) { // sort this section's action cards once (they can still be dragged after)
       const bar = el("div", "card-sort psec-sort"); bar.setAttribute("role", "group"); bar.setAttribute("aria-label", "Sort the action cards");
@@ -9329,32 +9401,44 @@
         rerender();
       });
     };
+    // Delete a card: a note goes at once (Undo); an action deletes its task, after asking (Undo too).
+    const delBtn = (card, bi, task) => { const x = el("button", "card-del"); x.type = "button"; x.innerHTML = ico("x");
+      x.title = task ? "Delete this action" : "Delete this note"; x.setAttribute("aria-label", x.title);
+      x.onclick = e => { e.stopPropagation();
+        const cut = () => { const p = splitPageSections(page.content), s = key === "pre" ? p.pre : p.sections[+key], all = cardBlocks(s.lines); all.splice(bi, 1); s.lines = blocksToLines(all); page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); };
+        if (!task) { const was = page.content; cut(); saveNow(); rerender(); showUndoToast("Note deleted", () => { page.content = was; saveNow(); rerender(); }); return; }
+        showDialog({ heading: "Delete this action?", text: "“" + task.title + "” is deleted everywhere (and in Todoist). You can undo it right after.", okLabel: "Delete", danger: true,
+          onOk: () => batchApply("Action deleted", [task, page], () => { cut(); const k = tdDeletedKey(task); if (k) (db.todoistDeleted = db.todoistDeleted || []).push(k); delete db.objects[task.id]; return ""; }, rerender) });
+      };
+      card.appendChild(x); };
     blocks.forEach(b => { const bi = b.bi; // its place in the section (also when filtered)
       if (b.task) {
-        const t = b.task, card = el("div", "card card-action" + (t.archived ? " done" : "")); card.innerHTML = taskChipHtmlBlock(t); cardNumber(card, t);
+        const t = b.task, card = el("div", "card card-action" + (t.archived ? " done" : "") + (isOldCard(page, b) ? " card-old" : "")); card.innerHTML = taskChipHtmlBlock(t); cardNumber(card, t);
         const para = cardParagraph(page, t), pv = para.length ? null : notesPreview(t);
         if (pv) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(pv, "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
         if (para.length) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(para.slice(0, 2).join("\n"), "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
-        dragStart(card, bi, t); dropOn(card, bi, t); wrap.appendChild(card);
+        delBtn(card, bi, t); dragStart(card, bi, t); dropOn(card, bi, t); wrap.appendChild(card);
       } else {
-        const card = el("div", "card card-note"), view = el("div", "card-text"); view.innerHTML = renderInline(b.lines.join("\n"), "cn:" + page.id + ":" + key + ":" + bi);
+        const card = el("div", "card card-note" + (isOldCard(page, b) ? " card-old" : "")), view = el("div", "card-text"); view.innerHTML = renderInline(b.lines.join("\n"), "cn:" + page.id + ":" + key + ":" + bi);
+        const day = noteDay(page, b.lines), dt = el("span", "card-date", day.slice(8, 10) + "/" + day.slice(5, 7)); dt.title = "Written " + fmtDate(new Date(day + "T12:00:00"));
         const mk = el("button", "btn-inline card-mk", "Make it an action"); mk.type = "button"; mk.title = "Its first line becomes the action's title; the rest, its notes";
         mk.onclick = e => { e.stopPropagation(); const first = b.lines[0].replace(/^\s*[-*]\s+/, "").trim();
           editNote(b.lines.slice(1).length ? "[] " + first + "\n" + b.lines.slice(1).join("\n") : "[] " + first); };
         const editNote = preset => { // a note card is edited in place: empty it to delete it; [] in it makes it an action
-          const ta = el("textarea", "card-edit"); ta.value = preset != null ? preset : b.lines.join("\n"); ta.rows = Math.max(2, ta.value.split("\n").length);
-          autoGrow(ta); attachTabIndent(ta); card.replaceChildren(ta); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+          const ta = el("textarea", "card-edit"), tw = el("div", "card-edit-wrap"); ta.value = preset != null ? preset : b.lines.join("\n"); ta.rows = Math.max(3, ta.value.split("\n").length);
+          tw.style.position = "relative"; tw.appendChild(ta); attachHighlightBar(ta, tw); // ==highlight== as in other notes (Ctrl+Shift+H)
+          autoGrow(ta); attachTabIndent(ta); card.replaceChildren(tw); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
           let done = false;
           const save = () => { if (done) return; done = true;
-            const p = splitPageSections(page.content), s = key === "pre" ? p.pre : p.sections[+key], all = cardBlocks(s.lines);
+            const keys = noteKeys(page), p = splitPageSections(page.content), s = key === "pre" ? p.pre : p.sections[+key], all = cardBlocks(s.lines);
             if (ta.value.trim()) all[bi] = { lines: ta.value.replace(/\s+$/, "").split("\n") }; else all.splice(bi, 1);
             s.lines = blocksToLines(all); page.content = joinPageSections(p); page.updatedAt = new Date().toISOString();
-            convertInlineTriggers(page); cardify(page); saveNow(); rerender(); };
+            convertInlineTriggers(page); cardify(page); dateNewNotes(page, keys, day); saveNow(); rerender(); }; // an edited note keeps its date
           ta.onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ta.blur(); } else if (e.key === "Escape") { done = true; rerender(); } };
           ta.onblur = () => { if (pointerDown) document.addEventListener("mouseup", () => setTimeout(save, 0), { once: true }); else setTimeout(save, 0); };
         };
         view.onclick = e => { if (e.target.closest(".plink, .task-inline, .ti-hit")) return; editNote(); };
-        card.append(view, mk); dragStart(card, bi); dropOn(card, bi); wrap.appendChild(card);
+        card.append(view, mk, dt); delBtn(card, bi); dragStart(card, bi); dropOn(card, bi); wrap.appendChild(card);
       }
     });
     (carried || []).forEach(t => { // open actions from earlier meetings' section of the same name
@@ -9367,13 +9451,13 @@
     attachTaskListDelegation(wrap, rerender, true); makeUnfoldable(wrap, rerender);
     // The writing box: free text; leaving it (or Ctrl+Enter) makes cards. "## " or "/Topic" lines start new sections.
     const boxWrap = el("div", "card-write-wrap"); boxWrap.style.position = "relative";
-    const ta = el("textarea", "card-write"); ta.rows = 2; ta.dataset.psec = key;
+    const ta = el("textarea", "card-write"); ta.rows = 4; ta.dataset.psec = key;
     ta.placeholder = blocks.length || (carried || []).length ? "Write here… ([] for an action, @@person, dd/mm; a blank line between cards)" : "Write here… [] Title @@person dd/mm makes an action; other paragraphs, notes. Ctrl+Enter or click away to add.";
     autoGrow(ta);
     attachMentionPicker(ta, { container: boxWrap, allowed: () => ["#", "@", "@@"],
       onPick(trigger, target, c) { const after = ta.value.slice(c.end), ins = "[[" + target.title + "]]" + (/^\s/.test(after) ? "" : " "); ta.value = ta.value.slice(0, c.start) + ins + after; ta.focus(); ta.setSelectionRange(c.start + ins.length, c.start + ins.length); } });
     attachSlashCommand(ta, boxWrap, { sections: () => ((pageProject(page) || {}).sections || []).map(x => x.name) });
-    attachTabIndent(ta);
+    attachTabIndent(ta); attachHighlightBar(ta, boxWrap);
     let again = false;
     const commit = () => { const text = ta.value; if (!text.trim()) return; ta.value = "";
       if (commitCardText(page, key, text)) { rerender(); if (again) { again = false; const nb = document.querySelector('#objectView .card-write[data-psec="' + key + '"]'); if (nb) nb.focus({ preventScroll: true }); } } };
@@ -10266,7 +10350,7 @@
   // N: a new task typed like in the notes (dd/mm, auj/dem/sem/mois, p1–p4, #project, @tag, @@person); without #project it
   // goes to the current card's project. It isn't added to this review.
   function rvNew(cardTask) {
-    showDialog({ heading: "New task", text: "Type it as in the notes: dd/mm or auj / dem / sem / mois, p1–p4, #project, @tag, @@person.", value: "", okLabel: "Add", onOk: v => {
+    showDialog({ heading: "New task", text: "Type it as in the notes: dd/mm or auj / dem / sem / mois / lun–dim, p1–p4, #project, @tag, @@person.", value: "", okLabel: "Add", onOk: v => {
       const parsed = parseTaskQuickAdd(v || ""); if (!parsed.title) return;
       const tt = typeByName("Tasks"), f = n => tt.fields.find(x => x.name === n), fields = {};
       if (parsed.dueDate) fields[f("Due Date").id] = parsed.dueDate;
