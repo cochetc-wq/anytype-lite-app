@@ -108,6 +108,11 @@
   .nav-btn .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nav-btn .ico, .nav-btn .ico svg { width: 16px; height: 16px; }
   #sidebar.hidden { display: none; }
+  #sidebar { position: relative; }
+  .side-resize { position: absolute; top: 0; right: -4px; width: 8px; height: 100%; cursor: col-resize; z-index: 5; touch-action: none; }
+  .side-resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: var(--accent); opacity: 0; transition-property: opacity; transition-duration: 150ms; transition-timing-function: ease-out; }
+  .side-resize:hover::after, .side-resize.on::after, .side-resize:focus-visible::after { opacity: 0.6; }
+  .side-resize:focus-visible { outline: none; }
   #graphBtn { margin: 0 10px 8px 10px; padding: 9px 14px 9px 12px; background: var(--accent-dim); color: var(--accent); font-weight: 600; font-size: 13px;
     box-shadow: 0 0 0 1px color-mix(in oklab, var(--accent) 35%, transparent); }
   #graphBtn:hover { background: color-mix(in oklab, var(--accent-dim) 82%, var(--accent)); box-shadow: 0 0 0 1px color-mix(in oklab, var(--accent) 50%, transparent); }
@@ -161,16 +166,18 @@
   .rep-prev p { margin: 6px 0 2px; } .rep-prev ul { margin: 0 0 4px; padding-left: 18px; }
   .sem-head { cursor: default; color: var(--accent); }
   .ps-cards { display: flex; flex-direction: column; gap: 6px; }
-  .card { position: relative; border-radius: 10px; background: var(--bg-card); box-shadow: var(--shadow-border); padding: 6px 32px 6px 10px;
+  .card { position: relative; border-radius: 10px; background: var(--bg-card); box-shadow: var(--shadow-border); padding: 6px 58px 6px 10px;
     transition-property: box-shadow; transition-duration: 150ms; transition-timing-function: ease-out; }
   .card:hover { box-shadow: var(--shadow-border-hover); } /* a card can be clicked: it lifts a little */
   .card:focus-within { box-shadow: var(--shadow-border-hover); }
   .card .ti-detail { margin: 6px 0 2px; padding: 8px 0 2px; border-radius: 0; background: transparent; box-shadow: none; } /* the card is already the surface */
-  .card-del { position: absolute; top: 5px; right: 5px; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--text-dim); opacity: 0;
+  .card-del, .card-move { position: absolute; top: 5px; right: 5px; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--text-dim); opacity: 0;
     transition-property: opacity, color, background-color, scale; transition-duration: 150ms; transition-timing-function: ease-out; }
-  .card-del::before { content: ""; position: absolute; inset: -6px; } /* a 34px target for a 22px button */
-  .card-del svg { width: 13px; height: 13px; }
-  .card:hover > .card-del, .card-del:focus-visible { opacity: 1; }
+  .card-del::before, .card-move::before { content: ""; position: absolute; inset: -6px -2px; } /* a taller target for a 22px button (side by side: no overlap) */
+  .card-del svg, .card-move svg { width: 13px; height: 13px; }
+  .card-move { right: 31px; }
+  .card-move:hover { color: var(--accent); background: var(--hover); }
+  .card:hover > .card-del, .card-del:focus-visible, .card:hover > .card-move, .card-move:focus-visible { opacity: 1; }
   .card-del:hover { color: var(--danger); background: var(--hover); }
   .card-date { position: absolute; right: 8px; bottom: 4px; font-size: var(--fs-2xs); color: var(--text-dim); font-variant-numeric: tabular-nums; }
   .card.card-old { opacity: 0.55; }
@@ -195,7 +202,7 @@
   .card-note { cursor: text; background: color-mix(in srgb, var(--bg-card) 88%, #e9c46a); } /* notes: a warm tint; actions stay plain */
   .card-note .card-text { padding-bottom: 6px; }
   .card-note .card-text { white-space: pre-wrap; line-height: 1.5; text-wrap: pretty; }
-  .card-note .card-mk { position: absolute; top: 4px; right: 38px; font-size: var(--fs-xs); padding: 1px 8px; opacity: 0;
+  .card-note .card-mk { position: absolute; top: 4px; right: 60px; font-size: var(--fs-xs); padding: 1px 8px; opacity: 0;
     transition-property: opacity, box-shadow, background-color, scale; transition-duration: 150ms; transition-timing-function: ease-out; }
   .card-note .card-text:focus-visible { outline: none; border-radius: 4px; box-shadow: 0 0 0 3px var(--ring); }
   .card-note:hover .card-mk, .card-mk:focus-visible { opacity: 1; }
@@ -224,6 +231,9 @@
   .sp-title { flex: 1; font-size: var(--fs-xl); font-weight: 600; line-height: 1.25; }
   .sp-meta { font-size: 12px; color: var(--text-dim); margin: 4px 0 14px; }
   .sp-sec-title { font-weight: 700; margin: 18px 0 6px; }
+  .sp-proj-sec { font-size: var(--fs-xs); font-weight: 600; color: var(--text-dim); margin: 10px 0 2px; }
+  .sp-proj-group .task-inline { cursor: grab; }
+  .sp-proj-group .task-inline.sp-onpage { opacity: 0.5; }
   .sp-page-tasks { margin-bottom: 18px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
   .sp-page-tasks .sp-group { border-radius: 8px; }
   .sp-page-tasks .sp-sec-title { display: block; width: 100%; text-align: left; justify-content: flex-start; background: none; box-shadow: none; padding: 0; margin: 14px 0 4px; font: inherit; font-weight: 700; color: var(--text); cursor: pointer; }
@@ -926,7 +936,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.14.4"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.15.3"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -4583,6 +4593,7 @@
     [p.pre].concat(p.sections).forEach(s => { if (s !== target) s.lines = s.lines.filter(l => { if (re.test(l)) { moved.push(l); return false; } return true; }); });
     if (!moved.length && target.lines.some(l => re.test(l))) { if (done) done(); return; } // already there
     while (target.lines.length && !target.lines[target.lines.length - 1].trim()) target.lines.pop();
+    if (isCardsPage(page) && target.lines.some(l => l.trim())) target.lines.push(""); // its own card, not part of the one above
     target.lines.push(...(moved.length ? moved : ["- [[" + task.title + "]]"]));
     if (target.title) sectionFromHeading(task, page, target.title); // a heading the project has: its section too
     page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); syncTaskContext(page); saveNow(); if (done) done();
@@ -4722,9 +4733,13 @@
 
       row.append(title, note);
       { // a task dropped on this section (from another section, or a review page's box) moves here
-        row.addEventListener("dragover", e => { if (e.dataTransfer.types.includes("text/x-task")) { e.preventDefault(); row.classList.add("ps-task-drop"); } });
+        // A card of this page (note or action) dropped on a section's heading, folded or not, goes to the end of that section.
+        row.addEventListener("dragover", e => { const t = e.dataTransfer.types; if (t.includes("text/x-task") || t.includes("text/x-card")) { e.preventDefault(); row.classList.add("ps-task-drop"); } });
         row.addEventListener("dragleave", e => { if (!row.contains(e.relatedTarget)) row.classList.remove("ps-task-drop"); });
-        row.addEventListener("drop", e => { const id = e.dataTransfer.getData("text/x-task"); row.classList.remove("ps-task-drop"); if (!id || !db.objects[id]) return; e.preventDefault(); e.stopPropagation(); place(db.objects[id], String(key)); });
+        row.addEventListener("drop", e => { const id = e.dataTransfer.getData("text/x-task"), c = e.dataTransfer.getData("text/x-card"); row.classList.remove("ps-task-drop");
+          let src = null; try { src = c && JSON.parse(c); } catch (x) { src = null; }
+          if (src && src.page === obj.id) { e.preventDefault(); e.stopPropagation(); if (src.key !== String(key)) { moveCard(obj, src.key, src.bi, String(key)); rerender(); } return; }
+          if (!id || !db.objects[id]) return; e.preventDefault(); e.stopPropagation(); place(db.objects[id], String(key)); });
       }
       body.appendChild(row);
     });
@@ -6046,8 +6061,8 @@
   }
 
   // ---- a task's context, from each meeting that mentions it ----
-  // Every open task linked in a meeting page gets, in its notes, that meeting's block: "From [[Page]] › Section (dd/mm):" and,
-  // quoted, the paragraph it sits in (the lines between blank lines or headings, 12 at most around it; links as plain text).
+  // Every open task linked in a meeting page gets, in its notes, that meeting's block: quoted, the paragraph it sits in, then
+  // its source "From [[Page]] › Section (dd/mm)" (before 12/2026 the source came first, ending with ":"; both are read) (the lines between blank lines or headings, 12 at most around it; links as plain text).
   // One block per meeting, added when you leave the page's notes, so text written after the task counts. A block written
   // today follows the page until the day ends (unless you changed it in the task); then it stays as a record.
   // task.ctx = { pageId: { day, text } } remembers what was written and when.
@@ -6066,9 +6081,25 @@
   }
   function contextBlock(page, par) {
     const d = pageDateKey(page), when = /^\d{4}-\d{2}-\d{2}/.test(d) ? " (" + d.slice(8, 10) + "/" + d.slice(5, 7) + ")" : "";
-    return "From [[" + page.title.trim() + "]]" + (par.sec ? " › " + par.sec : "") + when + (par.body.length ? ":\n" + par.body.map(l => "> " + l).join("\n") : "");
+    return (par.body.length ? par.body.map(l => "> " + l).join("\n") + "\n" : "") + "From [[" + page.title.trim() + "]]" + (par.sec ? " › " + par.sec : "") + when;
   }
-  const contextBlockRe = page => new RegExp("(^|\\n)(From \\[\\[" + page.title.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\]\\][^\\n]*(?:\\n> [^\\n]*)*)", "i");
+  // A page's block in a task's notes, whole (m[2]), in either order: quotes then a source line not ending with ":" (now),
+  // a source line ending with ":" then quotes (before), or a source line alone (no paragraph).
+  const contextBlockRe = page => { const from = "From \\[\\[" + page.title.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\]\\]";
+    return new RegExp("(^|\\n)((?:> [^\\n]*\\n)+" + from + "(?:[^\\n]*[^:\\n])?(?=\\n|$)|" + from + "[^\\n]*:(?:\\n> [^\\n]*)+|" + from + "[^\\n]*)", "i"); };
+  // Old order → new: "From [[Page]] … :" + its quoted lines becomes the quoted lines + "From [[Page]] …". A quote just above
+  // (a comment written without a blank line) gets one, so it isn't read as part of the block.
+  function ctxToBottom(c) {
+    const L = (c || "").split("\n"), out = [];
+    for (let i = 0; i < L.length; i++) {
+      const h = L[i].match(/^(From \[\[[^\]]+\]\][^\n]*):$/);
+      if (!h || !(L[i + 1] || "").startsWith("> ")) { out.push(L[i]); continue; }
+      let j = i + 1; const q = []; while (j < L.length && L[j].startsWith("> ")) q.push(L[j++]);
+      if (out.length && out[out.length - 1].startsWith("> ")) out.push("");
+      out.push(...q, h[1]); i = j - 1;
+    }
+    return out.join("\n");
+  }
   // Adds (or, the same day, refreshes) this page's block in the notes of its open tasks. Returns the tasks changed.
   function syncTaskContext(page, backfill) {
     const day = dateToday(), now = new Date().toISOString(), changed = [];
@@ -6101,7 +6132,10 @@
         const rawText = taskTrigger.replace(/^\[\]\s+/, "");
         const parsed = parseTaskQuickAdd(rawText);
         if (!parsed.title) return match;
-        let target = findObjectByTitle(parsed.title, "Tasks"); // "[] X" reuses a task called X, never a page or project
+        // On a cards page, a new action under "## Heading" is called "Heading – Title" (once; moving it later keeps its title).
+        const hm = db.types[obj.typeId] && db.types[obj.typeId].name === "Page" ? whole.slice(0, offset).match(/(?:^|\n)##\s+([^\n]*)(?![\s\S]*\n##\s)/) : null;
+        const head = hm && isCardsPage(obj) ? hm[1].trim() : "", withHead = t => head && !(t.toLowerCase().startsWith(head.toLowerCase()) && !/[\p{L}\p{N}]/u.test(t.charAt(head.length))) ? head + " – " + t : t; // "Topical…" still gets "Topic – "
+        let target = findObjectByTitle(parsed.title, "Tasks") || (head ? findObjectByTitle(withHead(parsed.title), "Tasks") : null); // "[] X" reuses a task called X, never a page or project
         if (!target) {
           const taskTypeId = ensureType("Tasks", COLORS[6], []);
           const taskType = db.types[taskTypeId];
@@ -6124,12 +6158,9 @@
           }
           const sec = takeSection(parsed.title, projF && fields[projF.id] ? fields[projF.id][0] : null); // "/Section"
           const newId = uid();
-          target = { id: newId, typeId: taskTypeId, title: sec.title || parsed.title, fields, content: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+          target = { id: newId, typeId: taskTypeId, title: withHead(sec.title || parsed.title), fields, content: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
           if (sec.sectionId) target.sectionId = sec.sectionId;
-          else if (db.types[obj.typeId] && db.types[obj.typeId].name === "Page") { // written under "## Heading": the project's section of that name
-            const hm = whole.slice(0, offset).match(/(?:^|\n)##\s+([^\n]*)(?![\s\S]*\n##\s)/);
-            if (hm) sectionFromHeading(target, obj, hm[1]);
-          }
+          else if (hm) sectionFromHeading(target, obj, hm[1]); // written under "## Heading": the project's section of that name
           db.objects[newId] = target; made.push(target);
         }
         changed = true;
@@ -8781,6 +8812,7 @@
     side.id = null;
     const cur = currentView.kind === "object" && db.objects[currentView.id];
     if (cur && db.types[cur.typeId] && db.types[cur.typeId].name === "Page" && !isCardsPage(cur)) sidePageTasks(body, cur); // a cards page shows its tasks itself
+    if (cur && db.types[cur.typeId] && db.types[cur.typeId].name === "Page") sideProjectTasks(body, cur);
     sideSuggestions(body);
   }
   // The open meeting page's tasks, by section: click one to edit it here, drag it onto another section to move it there
@@ -8809,6 +8841,26 @@
       grp.append(t, list); wrap.appendChild(grp);
     });
     body.appendChild(wrap);
+  }
+  // The open page's project: all its open tasks, by project section (soonest due first). Drag one onto a section of the
+  // page to bring it into this meeting; those already on the page are faded. Click one to read it here.
+  function sideProjectTasks(body, page) {
+    const proj = pageProject(page); if (!proj) return;
+    const tt = typeByName("Tasks"), open = tt ? objectsOfType(tt.id).filter(t => !t.archived && projectOfTask(t) === proj) : []; if (!open.length) return;
+    const onPage = new Set(tasksLinkedIn(page.content || "")), due = t => taskField(t, "Due Date") || "9999";
+    const h = document.createElement("div"); h.className = "day-head"; h.textContent = "Open tasks of " + proj.title + " (" + open.length + ")";
+    h.title = "Drag one onto a section of the page to add it to this meeting"; body.appendChild(h);
+    (proj.sections || []).map(x => [x.name, x]).concat([["No section", null]]).forEach(([name, sec]) => {
+      const ts = open.filter(t => sectionOf(t) === sec).sort((a, b) => due(a).localeCompare(due(b)) || String(taskField(a, "Priority") || "P4").localeCompare(String(taskField(b, "Priority") || "P4")));
+      if (!ts.length) return;
+      const g = document.createElement("div"); g.className = "sp-proj-group";
+      if ((proj.sections || []).length) { const st = document.createElement("div"); st.className = "sp-proj-sec"; st.textContent = name; g.appendChild(st); }
+      const list = document.createElement("div"); list.innerHTML = ts.map(taskChipHtmlBlock).join("");
+      list.querySelectorAll(".task-inline[data-task]").forEach(c => { const t = db.objects[c.dataset.task]; cardNumber(c, t);
+        if (onPage.has(t)) { c.classList.add("sp-onpage"); c.title = "Already on this page"; }
+        c.draggable = true; c.addEventListener("dragstart", e => { e.dataTransfer.setData("text/x-task", t.id); e.dataTransfer.effectAllowed = "copyMove"; }); });
+      g.appendChild(list); body.appendChild(g);
+    });
   }
   function sideRow(o, sub) {
     const n = db.types[o.typeId] ? db.types[o.typeId].name : "";
@@ -9396,8 +9448,8 @@
     if (t) {
       const note = (src.task ? dst : src).lines, re = contextBlockRe(page), c = t.content || "", m = c.match(re);
       before.task = [t, c, t.sectionId];
-      if (m) { const head = m[2].includes("\n") || m[2].endsWith(":") ? m[2] : m[2] + ":";
-        t.content = c.replace(m[2], () => head + note.map(l => "\n> " + l).join("")); }
+      if (m) { const ls = m[2].split("\n"), from = ls.find(l => /^From \[\[/.test(l)).replace(/:$/, ""); // the note's lines join the quote; the source stays last
+        t.content = c.replace(m[2], () => ls.filter(l => l.startsWith("> ")).concat(note.map(l => "> " + l), [from]).join("\n")); }
       else t.content = c.replace(/\s+$/, "") + (c.trim() ? "\n\n" : "") + contextBlock(page, { sec: tsec.title || null, body: note });
       t.updatedAt = new Date().toISOString();
       merged = { lines: ["- [[" + t.title + "]]"], task: t };
@@ -9463,7 +9515,7 @@
     const b = document.createElement("span"); b.className = "card-no"; b.textContent = n; b.title = "Action " + n + " (search #" + n + " to find it)"; title.before(b);
   }
   // A task card's preview: the first line of its notes that says something (not a "From [[page]]" header).
-  const notesPreview = t => ((t.content || "").split("\n").map(l => l.replace(/^>\s?/, "").trim()).find(l => l && !/^From \[\[[^\]]+\]\]/.test(l)) || "");
+  const notesPreview = t => ((t.content || "").split("\n").map(l => l.replace(/^>\s?/, "").replace(/^💬\s*/u, "").trim()).find(l => l && !/^From \[\[[^\]]+\]\]/.test(l)) || ""); // a comment shows without its 💬
   // A task's paragraph from this page (its "From [[page]]" block), for the card and the minutes.
   function cardParagraph(page, t) {
     const m = (t.content || "").match(contextBlockRe(page));
@@ -9518,13 +9570,27 @@
           onOk: () => batchApply("Action deleted", [task, page], () => { cut(); const k = tdDeletedKey(task); if (k) (db.todoistDeleted = db.todoistDeleted || []).push(k); delete db.objects[task.id]; return ""; }, rerender) });
       };
       card.appendChild(x); };
+    // Move a card to another section (at its end), or to a new one: typing a name that isn't there yet adds it.
+    const moveBtn = (card, bi) => { const x = el("button", "card-move"); x.type = "button"; x.innerHTML = ico("forward");
+      x.title = "Move to another section…"; x.setAttribute("aria-label", x.title);
+      x.onclick = e => { e.stopPropagation();
+        const secs = splitPageSections(page.content).sections, to = k => { moveCard(page, String(key), bi, k); rerender(); };
+        const items = [{ label: "Top of the page", k: "pre" }].concat(secs.map((x, i) => ({ label: x.title.trim(), k: String(i) }))).filter(it => it.k !== String(key));
+        pickDialog("Move this card to…", "It goes at the end of that section. Type a new name to add a section.", items, it => to(it.k), name => {
+          const p = splitPageSections(page.content); let i = p.sections.findIndex(x => x.title.trim().toLowerCase() === name.toLowerCase());
+          if (i < 0) { p.sections.push({ title: name, lines: [""] }); i = p.sections.length - 1; page.content = joinPageSections(p); }
+          to(String(i)); });
+      };
+      card.appendChild(x); };
     blocks.forEach(b => { const bi = b.bi; // its place in the section (also when filtered)
       if (b.task) {
         const t = b.task, card = el("div", "card card-action" + (t.archived ? " done" : "") + (isOldCard(page, b) ? " card-old" : "")); card.innerHTML = taskChipHtmlBlock(t); cardNumber(card, t);
         const para = cardParagraph(page, t), pv = para.length ? null : notesPreview(t);
         if (pv) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(pv, "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
-        if (para.length) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(para.slice(0, 2).join("\n"), "cs:" + page.id + ":" + t.id); card.appendChild(sn); }
-        delBtn(card, bi, t); dragStart(card, bi, t); dropOn(card, bi, t); wrap.appendChild(card);
+        if (para.length) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(para.slice(0, 2).join("\n"), "cs:" + page.id + ":" + t.id); card.prepend(sn); } // above the title, as it was written
+        const day = ((t.ctx || {})[page.id] || {}).day || (t.createdAt || "").slice(0, 10); // the day it came onto this page
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day)) { const dt = el("span", "card-date", day.slice(8, 10) + "/" + day.slice(5, 7)); dt.title = "Added " + fmtDate(new Date(day + "T12:00:00")); card.appendChild(dt); }
+        moveBtn(card, bi); delBtn(card, bi, t); dragStart(card, bi, t); dropOn(card, bi, t); wrap.appendChild(card);
       } else {
         const card = el("div", "card card-note" + (isOldCard(page, b) ? " card-old" : "")), view = el("div", "card-text"); view.innerHTML = renderInline(b.lines.join("\n"), "cn:" + page.id + ":" + key + ":" + bi);
         const day = noteDay(page, b.lines), dt = el("span", "card-date", day.slice(8, 10) + "/" + day.slice(5, 7)); dt.title = "Written " + fmtDate(new Date(day + "T12:00:00"));
@@ -9547,7 +9613,7 @@
         view.onclick = e => { if (e.target.closest(".plink, .task-inline, .ti-hit")) return; editNote(); };
         view.tabIndex = 0; view.setAttribute("role", "button"); view.title = "Click (or Enter) to edit";
         view.onkeydown = e => { if (e.key === "Enter" && e.target === view) { e.preventDefault(); editNote(); } };
-        card.append(view, mk, dt); delBtn(card, bi); dragStart(card, bi); dropOn(card, bi); wrap.appendChild(card);
+        card.append(view, mk, dt); moveBtn(card, bi); delBtn(card, bi); dragStart(card, bi); dropOn(card, bi); wrap.appendChild(card);
       }
     });
     (carried || []).forEach(t => { // open actions from earlier meetings' section of the same name
@@ -10590,6 +10656,23 @@
     db.sidebarHidden = hidden; saveDebounced();
   }
   document.getElementById("sidebarToggle").onclick = () => setSidebarHidden(true);
+  // The sidebar's width: drag its right edge (or arrow keys on it); double-click goes back to the usual width.
+  // Kept per device (not in the data), so the PC and the iPad each keep theirs.
+  (() => {
+    const sb = document.getElementById("sidebar"), h = document.createElement("div"), KEY = "anytype_lite_sideW";
+    h.className = "side-resize"; h.tabIndex = 0; h.setAttribute("role", "separator"); h.setAttribute("aria-orientation", "vertical");
+    h.setAttribute("aria-label", "Sidebar width"); h.title = "Drag to widen the sidebar · double-click: usual width";
+    const setW = w => { if (w == null) { sb.style.width = ""; try { localStorage.removeItem(KEY); } catch (e) {} return; }
+      w = Math.round(Math.max(190, Math.min(w, Math.min(640, window.innerWidth * 0.6)))); sb.style.width = w + "px"; try { localStorage.setItem(KEY, String(w)); } catch (e) {} };
+    const saved = +(localStorage.getItem(KEY) || 0); if (saved) sb.style.width = saved + "px";
+    h.addEventListener("pointerdown", e => { e.preventDefault(); h.setPointerCapture(e.pointerId); h.classList.add("on");
+      const x0 = e.clientX, w0 = sb.getBoundingClientRect().width;
+      const move = ev => setW(w0 + ev.clientX - x0), up = () => { h.classList.remove("on"); h.removeEventListener("pointermove", move); h.removeEventListener("pointerup", up); h.removeEventListener("pointercancel", up); };
+      h.addEventListener("pointermove", move); h.addEventListener("pointerup", up); h.addEventListener("pointercancel", up); });
+    h.addEventListener("dblclick", () => setW(null));
+    h.addEventListener("keydown", e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); setW(sb.getBoundingClientRect().width + (e.key === "ArrowRight" ? 20 : -20)); } });
+    sb.appendChild(h);
+  })();
   document.getElementById("showSidebarBtn").onclick = () => setSidebarHidden(false);
   document.getElementById("navBack").innerHTML = ico("back") + '<span class="nav-label"></span>';
   document.getElementById("navForward").innerHTML = ico("forward");
@@ -10623,6 +10706,17 @@
     db.ctxBackfill = dateToday(); saveNow();
     if (touched.size) showUndoToast("Added each meeting's context to the notes of " + touched.size + " task" + (touched.size > 1 ? "s" : ""), () => {
       touched.forEach(t => { const b = before.get(t); if (b) { t.content = b.content; t.ctx = b.ctx; t.updatedAt = b.updatedAt; } }); saveNow(); renderSidebar(""); });
+  }
+  // Once: meeting blocks in tasks' notes put their source ("From [[page]]") under the quoted paragraph (Undo). Both orders
+  // are read, so an old backup or an undone flip keeps working. Each changed open task's notes go to Todoist once.
+  if (!db.ctxBottom) {
+    const before = new Map();
+    Object.values(db.objects).forEach(o => { if (kindOf(o) !== "Tasks" || !o.content) return; const c = ctxToBottom(o.content); if (c === o.content) return;
+      before.set(o, { content: o.content, ctx: o.ctx ? JSON.parse(JSON.stringify(o.ctx)) : o.ctx }); o.content = c;
+      Object.values(o.ctx || {}).forEach(x => { if (x && x.text) x.text = ctxToBottom(x.text); }); });
+    db.ctxBottom = dateToday(); saveNow();
+    if (before.size) showUndoToast("Meeting notes in " + before.size + " task" + (before.size > 1 ? "s" : "") + " now end with their source (From [[page]])", () => {
+      before.forEach((b, o) => { o.content = b.content; o.ctx = b.ctx; }); saveNow(); if (currentView.kind === "object" && db.objects[currentView.id]) renderObjectView(currentView.id); });
   }
   if (db.sidePanelOpen) openSide(null); // the side panel as you left it (a meeting page's tasks are there)
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); // Safari: keep this app's data (Home Screen apps)
