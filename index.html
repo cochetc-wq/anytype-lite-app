@@ -936,7 +936,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.15.3"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.15.4"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -8997,24 +8997,32 @@
   // Delete deletes them all (asks first, then offers Undo). A plain click or Esc clears the selection.
   // Not inside an unfolded task (its fields), nor on chips in a field: Ctrl+click there would select by surprise.
   const multiSel = new Set();
+  // On a cards page, Ctrl+click on a card selects the card (note or action) instead: Move to… sends them all to one section.
+  const cardSel = { page: null, keys: new Set() };
   const selIdOf = el => el.dataset.id || el.dataset.task || el.dataset.side;
   const selItemEl = t => (!t.closest || t.closest("input, textarea, select, [contenteditable='true'], .ti-detail, .ti-edit-row, .chip, #selPill")) ? null : t.closest("[data-id], [data-task], [data-side]");
   function paintSel() {
-    document.querySelectorAll(".multi-sel").forEach(x => { if (!multiSel.has(selIdOf(x))) x.classList.remove("multi-sel"); });
+    if (cardSel.keys.size && !(currentView.kind === "object" && currentView.id === cardSel.page)) cardSel.keys.clear(); // another view: the cards are gone
+    document.querySelectorAll(".multi-sel").forEach(x => { if (x.dataset.ck ? !cardSel.keys.has(x.dataset.ck) : !multiSel.has(selIdOf(x))) x.classList.remove("multi-sel"); });
+    if (cardSel.keys.size) document.querySelectorAll("#objectView .card[data-ck]").forEach(x => { if (cardSel.keys.has(x.dataset.ck)) x.classList.add("multi-sel"); });
     multiSel.forEach(id => document.querySelectorAll('[data-id="' + id + '"], [data-task="' + id + '"], [data-side="' + id + '"]').forEach(x => { if (selItemEl(x) === x) x.classList.add("multi-sel"); }));
     let pill = document.getElementById("selPill");
-    if (!multiSel.size) { if (pill) pill.remove(); return; }
+    if (!multiSel.size && !cardSel.keys.size) { if (pill) pill.remove(); return; }
     if (!pill) {
       pill = document.createElement("div"); pill.id = "selPill"; pill.setAttribute("role", "status");
       const txt = document.createElement("span");
+      const mv = document.createElement("button"); mv.type = "button"; mv.textContent = "Move to…"; mv.title = "Move these cards to one section"; mv.className = "sel-move";
+      mv.onclick = () => { const pg = db.objects[cardSel.page]; if (pg) moveCardsDialog(pg, new Set(cardSel.keys), () => { cardSel.keys.clear(); paintSel(); }); };
       const del = document.createElement("button"); del.type = "button"; del.textContent = "Delete…"; del.title = "Delete them (Del)"; del.onclick = deleteSelected;
       const clr = document.createElement("button"); clr.type = "button"; clr.textContent = "Clear"; clr.title = "Unselect them (Esc)"; clr.onclick = clearSel;
-      pill.append(txt, del, clr); document.body.appendChild(pill);
+      pill.append(txt, mv, del, clr); document.body.appendChild(pill);
     }
-    pill.firstChild.textContent = itemsWord(multiSel.size) + " selected";
+    pill.querySelector(".sel-move").hidden = !cardSel.keys.size;
+    pill.firstChild.textContent = cardSel.keys.size ? cardSel.keys.size + " card" + (cardSel.keys.size > 1 ? "s" : "") + " selected" : itemsWord(multiSel.size) + " selected";
   }
-  function clearSel() { if (!multiSel.size) return; multiSel.clear(); paintSel(); }
+  function clearSel() { if (!multiSel.size && !cardSel.keys.size) return; multiSel.clear(); cardSel.keys.clear(); paintSel(); }
   function deleteSelected() {
+    if (cardSel.keys.size) { const pg = db.objects[cardSel.page]; if (pg) deleteCards(pg, new Set(cardSel.keys), () => { cardSel.keys.clear(); paintSel(); }); return; }
     const items = [...multiSel].map(id => db.objects[id]).filter(Boolean);
     if (!items.length) { clearSel(); return; }
     batchDelete(items, () => { // what's on screen is drawn again; if the open item went, back to the empty screen
@@ -9025,17 +9033,22 @@
   }
   document.addEventListener("click", e => {
     if (e.altKey) return;
-    if (!(e.ctrlKey || e.metaKey)) { if (multiSel.size && !(e.target.closest && e.target.closest("#selPill, #modalOverlay, #undoToast"))) clearSel(); return; }
+    if (!(e.ctrlKey || e.metaKey)) { if ((multiSel.size || cardSel.keys.size) && !(e.target.closest && e.target.closest("#selPill, #modalOverlay, #undoToast"))) clearSel(); return; }
+    const card = e.target.closest && !e.target.closest("input, textarea, select, .ti-detail, .card-edit-wrap, button") && e.target.closest("#objectView .card[data-ck]");
+    if (card) { e.preventDefault(); e.stopPropagation(); multiSel.clear();
+      if (cardSel.page !== currentView.id) { cardSel.keys.clear(); cardSel.page = currentView.id; }
+      const k = card.dataset.ck; if (cardSel.keys.has(k)) cardSel.keys.delete(k); else cardSel.keys.add(k);
+      paintSel(); return; }
     const el = selItemEl(e.target), id = el && selIdOf(el);
     if (!id || !db.objects[id]) return;
-    e.preventDefault(); e.stopPropagation();
+    e.preventDefault(); e.stopPropagation(); cardSel.keys.clear();
     if (multiSel.has(id)) multiSel.delete(id); else multiSel.add(id);
     paintSel();
   }, true);
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && multiSel.size && document.getElementById("modalOverlay").style.display !== "flex") clearSel(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && (multiSel.size || cardSel.keys.size) && document.getElementById("modalOverlay").style.display !== "flex") clearSel(); });
   // Lists are often drawn again (a save, a sync): keep the selected items marked.
   let selRepaint = 0;
-  new MutationObserver(() => { if (multiSel.size && !selRepaint) selRepaint = requestAnimationFrame(() => { selRepaint = 0; paintSel(); }); })
+  new MutationObserver(() => { if ((multiSel.size || cardSel.keys.size) && !selRepaint) selRepaint = requestAnimationFrame(() => { selRepaint = 0; paintSel(); }); })
     .observe(document.body, { childList: true, subtree: true });
 
   // ---------- local AI writer (drafts and summaries) ----------
@@ -9435,6 +9448,42 @@
     if (moving.task && tsec.title) sectionFromHeading(moving.task, page, tsec.title); // a project's section of that name
     page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow();
   }
+  // A card's key while selected: its task, or (a note) its section and text, so a redraw or a save doesn't lose it.
+  const cardKeyOf = (key, b) => b.task ? "t:" + b.task.id : "n:" + key + ":" + strHash(b.lines.join("\n"));
+  // Moves the selected cards (keys) to the end of section to, in page order; those already there stay put. Undo.
+  function moveCardsTo(page, keys, to) {
+    const p = splitPageSections(page.content), secs = [["pre", p.pre]].concat(p.sections.map((x, i) => [String(i), x])), target = to === "pre" ? p.pre : p.sections[+to];
+    if (!target) return 0;
+    const before = page.content, secIds = [], moving = [];
+    const kept = secs.map(([k, s]) => { const bl = cardBlocks(s.lines); if (s === target) return [s, bl];
+      return [s, bl.filter(b => { if (!keys.has(cardKeyOf(k, b))) return true; moving.push(b); return false; })]; });
+    if (!moving.length) return 0;
+    kept.forEach(([s, bl]) => { s.lines = blocksToLines(s === target ? bl.concat(moving) : bl); });
+    moving.forEach(b => { if (b.task && target.title) { secIds.push([b.task, b.task.sectionId]); sectionFromHeading(b.task, page, target.title); } });
+    page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); saveNow();
+    showUndoToast(moving.length + " card" + (moving.length > 1 ? "s" : "") + " moved", () => { page.content = before; secIds.forEach(([t, id]) => { if (id) t.sectionId = id; else delete t.sectionId; }); saveNow(); renderObjectView(page.id); });
+    return moving.length;
+  }
+  function moveCardsDialog(page, keys, done) {
+    const secs = splitPageSections(page.content).sections, to = k => { moveCardsTo(page, keys, k); if (done) done(); renderObjectView(page.id); };
+    const items = [{ label: "Top of the page", k: "pre" }].concat(secs.map((x, i) => ({ label: x.title.trim(), k: String(i) })));
+    pickDialog("Move " + keys.size + " card" + (keys.size > 1 ? "s" : "") + " to…", "They go at the end of that section, in page order. Type a new name to add a section.", items, it => to(it.k), name => {
+      const p = splitPageSections(page.content); let i = p.sections.findIndex(x => x.title.trim().toLowerCase() === name.toLowerCase());
+      if (i < 0) { p.sections.push({ title: name, lines: [""] }); i = p.sections.length - 1; page.content = joinPageSections(p); }
+      to(String(i)); });
+  }
+  // Deletes the selected cards: notes go, and the tasks of action cards are deleted (after asking; Undo).
+  function deleteCards(page, keys, done) {
+    const p0 = splitPageSections(page.content), found = [["pre", p0.pre]].concat(p0.sections.map((x, i) => [String(i), x])).flatMap(([k, s]) => cardBlocks(s.lines).filter(b => keys.has(cardKeyOf(k, b))));
+    const tasks = found.filter(b => b.task).map(b => b.task), notes = found.length - tasks.length; if (!found.length) { if (done) done(); return; }
+    const parts = [notes ? notes + " note" + (notes > 1 ? "s" : "") : "", tasks.length ? tasks.length + " action" + (tasks.length > 1 ? "s" : "") + " (deleted everywhere, and in Todoist)" : ""].filter(Boolean).join(" and ");
+    showDialog({ heading: "Delete " + found.length + " card" + (found.length > 1 ? "s" : "") + "?", text: parts + ". You can undo it right after.", okLabel: "Delete", danger: true,
+      onOk: () => batchApply(found.length + " card" + (found.length > 1 ? "s" : "") + " deleted", [page].concat(tasks), () => {
+        const p = splitPageSections(page.content); [["pre", p.pre]].concat(p.sections.map((x, i) => [String(i), x])).forEach(([k, s]) => { s.lines = blocksToLines(cardBlocks(s.lines).filter(b => !keys.has(cardKeyOf(k, b)))); });
+        page.content = joinPageSections(p); page.updatedAt = new Date().toISOString();
+        tasks.forEach(t => { const k = tdDeletedKey(t); if (k) (db.todoistDeleted = db.todoistDeleted || []).push(k); delete db.objects[t.id]; });
+        if (done) done(); return ""; }, () => renderObjectView(page.id)) });
+  }
   // Merges a card (block bi of section from) into block ti of section to; the result takes the target's place. A note
   // into an action (either way round): the note's lines join the action's paragraph in its notes. Two notes: one note,
   // the dragged text at the end. Two actions are never merged (that would delete a task).
@@ -9590,7 +9639,7 @@
         if (para.length) { const sn = el("div", "card-snippet"); sn.innerHTML = renderInline(para.slice(0, 2).join("\n"), "cs:" + page.id + ":" + t.id); card.prepend(sn); } // above the title, as it was written
         const day = ((t.ctx || {})[page.id] || {}).day || (t.createdAt || "").slice(0, 10); // the day it came onto this page
         if (/^\d{4}-\d{2}-\d{2}$/.test(day)) { const dt = el("span", "card-date", day.slice(8, 10) + "/" + day.slice(5, 7)); dt.title = "Added " + fmtDate(new Date(day + "T12:00:00")); card.appendChild(dt); }
-        moveBtn(card, bi); delBtn(card, bi, t); dragStart(card, bi, t); dropOn(card, bi, t); wrap.appendChild(card);
+        card.dataset.ck = cardKeyOf(String(key), b); moveBtn(card, bi); delBtn(card, bi, t); dragStart(card, bi, t); dropOn(card, bi, t); wrap.appendChild(card);
       } else {
         const card = el("div", "card card-note" + (isOldCard(page, b) ? " card-old" : "")), view = el("div", "card-text"); view.innerHTML = renderInline(b.lines.join("\n"), "cn:" + page.id + ":" + key + ":" + bi);
         const day = noteDay(page, b.lines), dt = el("span", "card-date", day.slice(8, 10) + "/" + day.slice(5, 7)); dt.title = "Written " + fmtDate(new Date(day + "T12:00:00"));
@@ -9613,7 +9662,7 @@
         view.onclick = e => { if (e.target.closest(".plink, .task-inline, .ti-hit")) return; editNote(); };
         view.tabIndex = 0; view.setAttribute("role", "button"); view.title = "Click (or Enter) to edit";
         view.onkeydown = e => { if (e.key === "Enter" && e.target === view) { e.preventDefault(); editNote(); } };
-        card.append(view, mk, dt); moveBtn(card, bi); delBtn(card, bi); dragStart(card, bi); dropOn(card, bi); wrap.appendChild(card);
+        card.dataset.ck = cardKeyOf(String(key), b); card.append(view, mk, dt); moveBtn(card, bi); delBtn(card, bi); dragStart(card, bi); dropOn(card, bi); wrap.appendChild(card);
       }
     });
     (carried || []).forEach(t => { // open actions from earlier meetings' section of the same name
@@ -10687,7 +10736,7 @@
       e.preventDefault(); navGo(e.key === "[" ? -1 : 1);
     } else if (e.key === "Delete" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !inField && document.getElementById("modalOverlay").style.display !== "flex") {
       // Delete (not while typing): the items selected with Ctrl+click, else the page or task that's open. Both ask first.
-      if (multiSel.size) { e.preventDefault(); deleteSelected(); }
+      if (multiSel.size || cardSel.keys.size) { e.preventDefault(); deleteSelected(); }
       else if (currentView.kind === "object" && deleteOpenObject) { e.preventDefault(); deleteOpenObject(); }
     }
   });
