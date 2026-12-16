@@ -81,6 +81,11 @@
   #searchClear .ico, #searchClear .ico svg { width: 12px; height: 12px; }
   .search-wrap.has-text #searchClear { display: inline-flex; }
   #searchClear::after { content: ""; position: absolute; inset: -5px; } /* 32px to click; the input keeps its text area */
+  .obj-item .recent-hide { display: none; margin-left: auto; width: 20px; height: 20px; padding: 0; align-items: center; justify-content: center; border-radius: 5px; background: none; box-shadow: none; color: var(--text-dim); }
+  .obj-item .recent-hide svg { width: 12px; height: 12px; }
+  .obj-item .recent-hide:hover { color: var(--text); background: var(--hover); }
+  .obj-item:hover .recent-hide, .obj-item .recent-hide:focus-visible { display: inline-flex; }
+  .obj-item:hover .when:has(+ .recent-hide) { display: none; }
   .obj-item .when { margin-left: auto; padding-left: 6px; font-size: var(--fs-2xs); color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .type-head .head-link:hover { color: var(--accent); text-decoration: underline; }
   .side-actions { display: flex; gap: 6px; padding: 8px 10px; }
@@ -636,6 +641,9 @@
   .ti-f .chips { margin-bottom: 0; }
   .ps-addsec { margin-left: 8px; font-size: var(--fs-xs); padding: 2px 8px; opacity: 0.75; }
   .ps-addsec:hover { opacity: 1; }
+  .ps-topage { margin-left: 8px; font-size: var(--fs-xs); padding: 2px 8px; opacity: 0; transition-property: opacity; transition-duration: 150ms; transition-timing-function: ease-out; }
+  .ps-head:hover .ps-topage, .ps-topage:focus-visible { opacity: 0.75; }
+  .ps-topage:hover { opacity: 1; }
   .psec-meet { margin: 6px 0 4px; font-size: var(--fs-sm); }
   .psec-meet summary { cursor: pointer; color: var(--text-dim); font-size: var(--fs-xs); }
   .psec-meet-h { margin: 6px 0 2px; font-size: var(--fs-xs); } .psec-meet-d { color: var(--text-dim); font-variant-numeric: tabular-nums; }
@@ -936,7 +944,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.15.4"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.16.2"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -4598,6 +4606,47 @@
     if (target.title) sectionFromHeading(task, page, target.title); // a heading the project has: its section too
     page.content = joinPageSections(p); page.updatedAt = new Date().toISOString(); syncTaskContext(page); saveNow(); if (done) done();
   }
+  // A section sent to another page (its "To page…" button): into the section of the same name there, else a new one at the
+  // end. Move takes it off this page; Copy leaves it here too. Actions stay the same tasks (one number, ticked once): each
+  // gets the other page's block in its notes, with the same paragraph (on a move, it replaces this page's). Note cards keep
+  // their dates. Undo puts both pages and the tasks back.
+  function sectionToPage(src, key, dst, copy) {
+    const ps = splitPageSections(src.content), sec = ps.sections[+key]; if (!sec || !dst || dst === src) return;
+    const lines = sec.lines.slice(); while (lines.length && !lines[lines.length - 1].trim()) lines.pop(); while (lines.length && !lines[0].trim()) lines.shift();
+    const tasks = tasksLinkedIn(lines.join("\n")), snap = [src, dst].concat(tasks).map(o => JSON.parse(JSON.stringify(o)));
+    const pd = splitPageSections(dst.content), name = sec.title.trim();
+    let ts = pd.sections.find(x => x.title.trim().toLowerCase() === name.toLowerCase()); if (!ts) { ts = { title: name, lines: [] }; pd.sections.push(ts); }
+    while (ts.lines.length && !ts.lines[ts.lines.length - 1].trim()) ts.lines.pop();
+    if (ts.lines.length && lines.length) ts.lines.push("");
+    ts.lines.push(...lines); dst.content = joinPageSections(pd);
+    const now = new Date().toISOString(), day = dateToday();
+    tasks.forEach(t => {
+      const para = cardParagraph(src, t), c = t.content || "", mOld = c.match(contextBlockRe(src));
+      if (para.length && !contextBlockRe(dst).test(c)) { const block = contextBlock(dst, { sec: ts.title.trim(), body: para });
+        t.content = !copy && mOld ? c.replace(mOld[2], () => block) : c.replace(/\s+$/, "") + (c.trim() ? "\n\n" : "") + block;
+        (t.ctx = t.ctx || {})[dst.id] = { day, text: block }; }
+      if (!copy && t.ctx) delete t.ctx[src.id];
+      sectionFromHeading(t, dst, ts.title); t.updatedAt = now;
+    });
+    if (isCardsPage(dst)) { const d = dst.cardDates || (dst.cardDates = {});
+      cardBlocks(lines).forEach(b => { if (!b.task) { const k = cardKey(b.lines); if (!d[k]) d[k] = noteDay(src, b.lines); } }); }
+    if (!copy) { ps.sections.splice(+key, 1); src.content = joinPageSections(ps); src.updatedAt = now; }
+    dst.updatedAt = now; syncTaskContext(dst); if (isCardsPage(dst)) cardify(dst); saveNow();
+    showUndoToast("“" + name + "” " + (copy ? "copied" : "moved") + " to " + dst.title, () => { snap.forEach(o => { db.objects[o.id] = o; }); saveNow(); openView(currentView); renderSidebar(document.getElementById("searchBox").value); },
+      () => openObject(dst.id));
+  }
+  function sectionToPageDialog(src, key) {
+    const sec = splitPageSections(src.content).sections[+key]; if (!sec) return;
+    const items = pagesByCreation().filter(p => p !== src).map(p => ({ label: p.title || "Untitled", sub: (relProject(p) ? relProject(p) + " · " : "") + (p.createdAt ? formatDateShort(p.createdAt) : ""), page: p }));
+    pickDialog("Send “" + sec.title.trim() + "” to another page", "Pick the page. Then choose Move (it leaves this page) or Copy (it stays here too).", items, it => {
+      const has = splitPageSections(it.page.content).sections.some(x => x.title.trim().toLowerCase() === sec.title.trim().toLowerCase());
+      showChoice("“" + sec.title.trim() + "” → " + it.page.title, (has ? "It joins the end of its section of the same name there." : "It becomes a new section at the end of that page.") +
+        "\nActions stay the same tasks on both pages (one number, ticked once).", [
+        { label: "Move", primary: true, onClick: () => { sectionToPage(src, key, it.page, false); openView(currentView); } },
+        { label: "Copy", onClick: () => { sectionToPage(src, key, it.page, true); openView(currentView); } },
+        { label: "Cancel" }]);
+    });
+  }
   function buildPageBody(obj) {
     const body = document.createElement("div"); body.className = "page-body";
     if (obj.report) body.appendChild(reportBlock(obj)); // a weekly report page: its points and the three reports, above any notes
@@ -4705,6 +4754,9 @@
         const openN = groups[key + 1].tasks.filter(t => !t.archived).length;
         sum.textContent = openN ? openN + " open task" + (openN > 1 ? "s" : "") : "";
         title.append(grip, chev, text, sum);
+        const toPage = document.createElement("button"); toPage.type = "button"; toPage.className = "btn-inline ps-topage"; toPage.textContent = "To page…";
+        toPage.title = "Move or copy this section to another page"; toPage.onclick = e => { e.stopPropagation(); sectionToPageDialog(obj, key); };
+        title.appendChild(toPage);
         const pproj = pageProject(obj);
         if (pproj && !projSectionNamed(pproj, sec.title)) { // a heading the project doesn't have: one click makes it a section
           const addSec = document.createElement("button"); addSec.type = "button"; addSec.className = "btn-inline ps-addsec"; addSec.textContent = "+ project section";
@@ -5141,8 +5193,10 @@
     return pt ? objectsOfType(pt.id).filter(o => !o.archived).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || "")) : [];
   }
   const timeOf = iso => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  // A page can be left out of Recent (page.hideRecent: × on hover here, or ⋯ on the page); it stays everywhere else.
+  function setHideRecent(p, hide) { if (hide) p.hideRecent = true; else delete p.hideRecent; saveNow(); renderSidebar(document.getElementById("searchBox").value); }
   function buildRecentPagesGroup() {
-    const pages = pagesByCreation();
+    const pages = pagesByCreation().filter(p => !p.hideRecent);
     if (!pages.length) return null;
     const open = !collapsedProjects.has("__recent__");
     const group = document.createElement("div"); group.className = "type-group";
@@ -5157,7 +5211,10 @@
       const item = sidebarItem(p, p.title || "Untitled", "", "page");
       const w = document.createElement("span"); w.className = "when";
       w.textContent = p.createdAt ? (fmtDate(new Date(p.createdAt)) === dateToday() ? timeOf(p.createdAt) : formatDateShort(p.createdAt)) : "";
-      item.appendChild(w); group.appendChild(item);
+      const x = document.createElement("button"); x.type = "button"; x.className = "recent-hide"; x.innerHTML = ico("x");
+      x.title = "Hide from Recent (it stays on its project, in All pages and in search)"; x.setAttribute("aria-label", x.title);
+      x.onclick = e => { e.stopPropagation(); setHideRecent(p, true); showUndoToast("“" + (p.title || "Untitled") + "” hidden from Recent", () => setHideRecent(p, false)); };
+      item.append(w, x); group.appendChild(item);
     });
     return group;
   }
@@ -5835,6 +5892,10 @@
         conv.onclick = () => { menu.classList.remove("open"); convertToCards(obj); };
         menu.append(conv);
       }
+      const hideR = document.createElement("button"); hideR.setAttribute("role", "menuitem"); hideR.innerHTML = ico("clock") + "<span>" + (obj.hideRecent ? "Show in Recent" : "Hide from Recent") + "</span>";
+      hideR.title = obj.hideRecent ? "List it again under Recent pages in the sidebar" : "Leave it out of Recent pages in the sidebar (it stays on its project, in All pages and in search)";
+      hideR.onclick = () => { menu.classList.remove("open"); setHideRecent(obj, !obj.hideRecent); renderObjectView(obj.id); };
+      menu.append(hideR);
       if (obj.reviewTag) menu.append(byProj, xlOut, xlIn);
       menu.append(nextItem, sep);
     }
@@ -8877,17 +8938,19 @@
   }
   function sideSearch(body, q) {
     const tagTitles = o => { const f = tagsFieldOf(o); return f && Array.isArray(o.fields[f.id]) ? o.fields[f.id].map(id => db.objects[id] ? db.objects[id].title : "").join(" ") : ""; };
-    const hits = Object.values(db.objects).filter(o => db.types[o.typeId] && !o.archived && (o.title + " " + (relProject(o) || "") + " " + tagTitles(o)).toLowerCase().includes(q))
-      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || "")).slice(0, 40);
+    const no = /^#?\d+$/.test(q) ? +q.replace("#", "") : 0; // "#57" (or "57"): action 57 first, done or not
+    const byNo = no > 0 ? Object.values(db.objects).filter(o => o.actionNo === no) : [];
+    const hits = byNo.concat(Object.values(db.objects).filter(o => db.types[o.typeId] && !o.archived && !byNo.includes(o) && (o.title + " " + (relProject(o) || "") + " " + tagTitles(o)).toLowerCase().includes(q))
+      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))).slice(0, 40);
     if (!hits.length) { const p = document.createElement("p"); p.className = "panel-empty"; p.textContent = "Nothing found."; body.appendChild(p); return; }
-    sideGroup(body, "Found", hits);
+    sideGroup(body, "Found", hits, o => o.actionNo === no ? "#" + no + (o.archived ? " · done" : "") + (relProject(o) ? " · " + relProject(o) : "") : relProject(o));
   }
   function sideSuggestions(body) {
     const cur = currentView.kind === "object" && db.objects[currentView.id];
     const intro = document.createElement("p"); intro.className = "sp-intro";
     intro.textContent = "Search above, or Alt+click any item, to read another one here beside " + (cur ? "“" + cur.title + "”" : "what's open") + " (read-only; its tasks can be ticked).";
     body.appendChild(intro);
-    if (!cur) { sideGroup(body, "Recent pages", pagesByCreation().slice(0, 10)); return; }
+    if (!cur) { sideGroup(body, "Recent pages", pagesByCreation().filter(p => !p.hideRecent).slice(0, 10)); return; }
     const t = db.types[cur.typeId], seen = new Set([cur.id]), take = list => list.filter(o => o && !o.archived && !seen.has(o.id) && seen.add(o.id));
     const prevF = t.fields.find(f => f.name === "Previous Meeting" && f.kind === "relation");
     const prev = prevF && Array.isArray(cur.fields[prevF.id]) ? cur.fields[prevF.id].map(id => db.objects[id]) : [];
