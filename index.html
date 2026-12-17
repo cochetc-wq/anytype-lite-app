@@ -944,7 +944,7 @@
 <script>
 (function () {
   "use strict";
-  const APP_VERSION = "2026.12.16.2"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
+  const APP_VERSION = "2026.12.17"; // the published file gets the release version (.github/workflows/publish.yml); shown at the bottom of "Show more options"
   const STORAGE_KEY = "objects_kb_v1";
   const KIND_LABELS = { text: "Text", number: "Number", date: "Date", checkbox: "Checkbox", select: "Select", relation: "Relation", tags: "Tags (@ / @@)" };
   const COLORS = ["#3a6ea5", "#8a5fb0", "#c26b2e", "#5c8a5c", "#b3403a", "#4a9d9c", "#a15fa1", "#7a7a30"];
@@ -6161,17 +6161,43 @@
     }
     return out.join("\n");
   }
+  // A page without a project where actions were just written: pick one for the page (or make one). The page's actions
+  // without a project get it too, and so do the next ones (they take the page's). Cancel: not asked again on this page.
+  function askPageProject(page) {
+    if (!db.objects[page.id] || pageProject(page)) return;
+    if (document.getElementById("modalOverlay").style.display === "flex") { setTimeout(() => askPageProject(page), 1000); return; } // another dialog first
+    const pt = typeByName("Projects"), items = pt ? objectsOfType(pt.id).filter(o => !o.archived).sort((a, b) => a.title.localeCompare(b.title)).map(o => ({ label: o.title, proj: o })) : [];
+    pickDialog("“" + (page.title || "This page") + "” has no project", "Its new actions have none either (in Todoist they'd go to the Inbox). Pick a project for the page: its actions without one get it too, and so will the next ones. Type a new name to make a project. Cancel: not now (not asked again on this page).",
+      items, it => setPageProject(page, it.proj), name => setPageProject(page, resolveEntity("Projects", name, COLORS[2])));
+  }
+  function setPageProject(page, proj) {
+    const F = taskFields(), loose = F && F.proj ? tasksLinkedIn(page.content || "").filter(t => !(t.fields[F.proj.id] || []).length) : [];
+    batchApply("Project " + proj.title + " set on the page" + (loose.length ? " and " + loose.length + " action" + (loose.length > 1 ? "s" : "") : ""), [page].concat(loose), () => {
+      const now = new Date().toISOString(); addToRelationField(page, "Project", proj.id, true); page.updatedAt = now;
+      loose.forEach(t => { t.fields[F.proj.id] = [proj.id]; t.updatedAt = now; });
+      splitPageSections(page.content).sections.forEach(s => tasksLinkedIn(s.lines.join("\n")).forEach(t => { if (loose.includes(t)) sectionFromHeading(t, page, s.title); })); // a heading the project has: its section
+      return ""; }, () => openView(currentView));
+  }
+  // Every open action on a meeting page has the tag "meeting", which goes to Todoist as the label of that name once you've
+  // made that label there (only labels Todoist knows are sent): a filter on it shows every action from meetings.
+  const MEETING_TAG = "meeting";
+  function addMeetingTag(t) {
+    const F = taskFields(); if (!F || !F.tags) return false;
+    const tag = resolveEntity("Tags", MEETING_TAG, COLORS[7]), ids = t.fields[F.tags.id] || [];
+    if (ids.includes(tag.id)) return false; t.fields[F.tags.id] = ids.concat(tag.id); return true;
+  }
   // Adds (or, the same day, refreshes) this page's block in the notes of its open tasks. Returns the tasks changed.
   function syncTaskContext(page, backfill) {
     const day = dateToday(), now = new Date().toISOString(), changed = [];
     tasksLinkedIn(page.content || "").forEach(t => {
       if (t.archived) return;
+      if (addMeetingTag(t)) { t.updatedAt = now; changed.push(t); }
       const par = paragraphAround(page, t); if (!par) return;
       const block = contextBlock(page, par), c = t.content || "", m = c.match(contextBlockRe(page)), mem = (t.ctx || {})[page.id];
       if (!m) t.content = c.replace(/\s+$/, "") + (c.trim() ? "\n\n" : "") + block;
       else if (!backfill && !isCardsPage(page) && mem && mem.day === day && m[2] === mem.text && m[2] !== block) t.content = c.replace(m[2], block); // on a cards page the paragraph lives in the task: only added
       else return;
-      (t.ctx = t.ctx || {})[page.id] = { day: backfill ? "" : day, text: block }; t.updatedAt = now; changed.push(t);
+      (t.ctx = t.ctx || {})[page.id] = { day: backfill ? "" : day, text: block }; t.updatedAt = now; if (!changed.includes(t)) changed.push(t);
     });
     return changed;
   }
@@ -6250,6 +6276,9 @@
     });
     if (changed) obj.content = newContent;
     if (db.types[obj.typeId] && db.types[obj.typeId].name === "Page" && syncTaskContext(obj).length) saveDebounced(); // each task's paragraph from this meeting
+    if (made.length && db.types[obj.typeId] && db.types[obj.typeId].name === "Page" && !obj.noProjectAsked && !pageProject(obj)) { // new actions with no project: ask once per page
+      const F = taskFields(); if (F && F.proj && made.some(t => !(t.fields[F.proj.id] || []).length)) { obj.noProjectAsked = true; setTimeout(() => askPageProject(obj), 0); }
+    }
     return changed;
   }
 
@@ -10818,6 +10847,15 @@
     db.ctxBackfill = dateToday(); saveNow();
     if (touched.size) showUndoToast("Added each meeting's context to the notes of " + touched.size + " task" + (touched.size > 1 ? "s" : ""), () => {
       touched.forEach(t => { const b = before.get(t); if (b) { t.content = b.content; t.ctx = b.ctx; t.updatedAt = b.updatedAt; } }); saveNow(); renderSidebar(""); });
+  }
+  // Once: open actions already on meeting pages get the "meeting" tag (Undo).
+  if (!db.meetingTagged) {
+    const before = new Map(), F = taskFields();
+    if (F && F.tags) meetingPages().forEach(p => tasksLinkedIn(p.content || "").forEach(t => { if (t.archived || before.has(t)) return;
+      const was = (t.fields[F.tags.id] || []).slice(); if (addMeetingTag(t)) before.set(t, was); }));
+    db.meetingTagged = dateToday(); saveNow();
+    if (before.size) showUndoToast(before.size + " action" + (before.size > 1 ? "s" : "") + " from meetings tagged “" + MEETING_TAG + "” (a Todoist label once you make it there)", () => {
+      before.forEach((was, t) => { t.fields[F.tags.id] = was; }); saveNow(); renderSidebar(""); });
   }
   // Once: meeting blocks in tasks' notes put their source ("From [[page]]") under the quoted paragraph (Undo). Both orders
   // are read, so an old backup or an undone flip keeps working. Each changed open task's notes go to Todoist once.
